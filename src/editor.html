@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mouse Studio - Editor</title>
+  <link rel="stylesheet" href="editor.css">
+</head>
+<body>
+  <div class="editor-container">
+    <header class="editor-header">
+      <h1>Mouse Studio</h1>
+      <button id="btn-export" class="btn primary">Export</button>
+    </header>
+
+    <main class="editor-main">
+      <section class="preview-section">
+        <div id="preview-stage" class="preview-stage">
+          <canvas id="preview-canvas"></canvas>
+        </div>
+        <div id="zoom-hud" class="zoom-hud hidden">
+          <button id="zoom-out" class="zoom-btn" title="Zoom out" aria-label="Zoom out">&minus;</button>
+          <span id="zoom-label">100%</span>
+          <button id="zoom-in" class="zoom-btn" title="Zoom in" aria-label="Zoom in">+</button>
+          <button id="zoom-reset" class="zoom-btn reset" title="Reset zoom (0)">Reset</button>
+        </div>
+      </section>
+
+      <aside class="settings-panel">
+        <section class="panel-section">
+          <h3>Aspect Ratio</h3>
+          <select id="aspect-ratio" class="select">
+            <option value="auto">Auto</option>
+            <option value="16:9">16:9</option>
+            <option value="4:3">4:3</option>
+            <option value="1:1">1:1</option>
+            <option value="9:16">9:16</option>
+          </select>
+        </section>
+
+        <section class="panel-section">
+          <h3>Background</h3>
+          <div class="bg-mode-buttons" role="radiogroup" aria-label="Background mode">
+            <button type="button" class="bg-mode-btn active" data-mode="gradient" title="Gradient">Gradient</button>
+            <button type="button" class="bg-mode-btn" data-mode="wallpaper" title="Wallpaper">Wallpaper</button>
+            <button type="button" class="bg-mode-btn" data-mode="color" title="Solid Color">Color</button>
+            <button type="button" class="bg-mode-btn" data-mode="custom" title="Custom Image">Custom</button>
+          </div>
+
+          <div id="bg-gradient" class="bg-options">
+            <div class="gradient-swatches" role="radiogroup" aria-label="Gradient preset">
+              <button type="button" class="swatch active" data-gradient="0" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%)" aria-label="Gradient 1"></button>
+              <button type="button" class="swatch" data-gradient="1" style="background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%)" aria-label="Gradient 2"></button>
+              <button type="button" class="swatch" data-gradient="2" style="background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%)" aria-label="Gradient 3"></button>
+              <button type="button" class="swatch" data-gradient="3" style="background: linear-gradient(135deg, #43e97b 0%, #38f9d7 100%)" aria-label="Gradient 4"></button>
+              <button type="button" class="swatch" data-gradient="4" style="background: linear-gradient(135deg, #fa709a 0%, #fee140 100%)" aria-label="Gradient 5"></button>
+              <button type="button" class="swatch" data-gradient="5" style="background: linear-gradient(135deg, #a8edea 0%, #fed6e3 100%)" aria-label="Gradient 6"></button>
+            </div>
+          </div>
+
+          <div id="bg-wallpaper" class="bg-options hidden">
+            <div id="wallpaper-swatches" class="wallpaper-swatches" role="radiogroup" aria-label="OS wallpaper"></div>
+          </div>
+
+          <div id="bg-color" class="bg-options hidden">
+            <input type="color" id="bg-color-input" class="color-input" value="#1a1a2e">
+          </div>
+
+          <div id="bg-custom" class="bg-options hidden">
+            <button type="button" id="btn-custom-image" class="btn secondary">Select Custom Image</button>
+            <input type="file" id="custom-image-input" accept="image/*" hidden>
+            <p id="custom-image-name" class="file-name"></p>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <h3>Padding</h3>
+          <div class="slider-row">
+            <input type="range" id="padding" class="slider" min="0" max="200" value="40">
+            <span id="padding-value" class="slider-value">40px</span>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <h3>Corner Radius</h3>
+          <div class="slider-row">
+            <input type="range" id="corner-radius" class="slider" min="0" max="60" value="16">
+            <span id="corner-radius-value" class="slider-value">16px</span>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <h3>Shadow</h3>
+          <label class="toggle-row">
+            <input type="checkbox" id="shadow-enabled" class="toggle" checked>
+            <span class="toggle-label">Enable Shadow</span>
+          </label>
+          <div class="slider-row">
+            <input type="range" id="shadow-blur" class="slider" min="0" max="60" value="20">
+            <span id="shadow-blur-value" class="slider-value">20px</span>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <h3>Auto Zoom</h3>
+          <label class="toggle-row">
+            <input type="checkbox" id="auto-zoom" class="toggle" checked>
+            <span class="toggle-label">Follow Cursor</span>
+          </label>
+          <div class="slider-row">
+            <label class="slider-label">Zoom Level</label>
+            <input type="range" id="zoom-level" class="slider" min="1" max="3" step="0.1" value="1.5">
+            <span id="zoom-level-value" class="slider-value">1.5x</span>
+          </div>
+          <div class="slider-row">
+            <label class="slider-label">Smoothness</label>
+            <input type="range" id="smoothness" class="slider" min="0.01" max="0.3" step="0.01" value="0.08">
+            <span id="smoothness-value" class="slider-value">0.08</span>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <h3>Cursor</h3>
+          <label class="toggle-row">
+            <input type="checkbox" id="cursor-enabled" class="toggle" checked>
+            <span class="toggle-label">Show Cursor</span>
+          </label>
+          <div class="field-row">
+            <label class="slider-label">Shape</label>
+            <select id="cursor-shape" class="select">
+              <option value="arrow">Arrow</option>
+              <option value="pointer">Pointer Hand</option>
+              <option value="dot">Dot</option>
+              <option value="ring">Ring</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label class="slider-label">Size</label>
+            <select id="cursor-size" class="select">
+              <option value="small">Small</option>
+              <option value="medium" selected>Medium</option>
+              <option value="large">Large</option>
+              <option value="maximum">Maximum</option>
+            </select>
+          </div>
+          <label class="toggle-row">
+            <input type="checkbox" id="cursor-smooth" class="toggle" checked>
+            <span class="toggle-label">Smooth movement</span>
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="cursor-shadow" class="toggle" checked>
+            <span class="toggle-label">Cursor shadow</span>
+          </label>
+        </section>
+
+        <section class="panel-section">
+          <h3>Click Animation</h3>
+          <div class="field-row">
+            <label class="slider-label">Style</label>
+            <select id="click-style" class="select">
+              <option value="orb">Orb</option>
+              <option value="pressure">Pressure</option>
+              <option value="ripple">Ripple</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label class="slider-label">Force</label>
+            <select id="click-force" class="select">
+              <option value="none">None</option>
+              <option value="weak">Weak</option>
+              <option value="moderate" selected>Moderate</option>
+              <option value="strong">Strong</option>
+            </select>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="editor-footer">
+      <div class="footer-top">
+        <div class="playback-controls">
+          <button id="btn-play" class="btn-icon" aria-label="Play" title="Play (Space)">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          <button id="btn-pause" class="btn-icon hidden" aria-label="Pause" title="Pause (Space)">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+          </button>
+          <span id="time-current" class="time-display">0:00</span>
+          <span class="time-separator">/</span>
+          <span id="time-total" class="time-display">0:00</span>
+        </div>
+
+        <div class="timeline-toolbar">
+          <button id="btn-add-speed" class="btn secondary" title="Add a speed segment at the playhead">+ Speed segment</button>
+          <button id="btn-split" class="btn-icon tool" title="Split at playhead (S)" aria-label="Split">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18"/><rect x="3" y="7" width="6" height="10" rx="1"/><rect x="15" y="7" width="6" height="10" rx="1"/></svg>
+          </button>
+          <button id="btn-delete" class="btn-icon tool" title="Delete selected segment (Del)" aria-label="Delete">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
+          </button>
+          <button id="btn-undo" class="btn-icon tool" title="Undo (Ctrl+Z)" aria-label="Undo">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-1"/></svg>
+          </button>
+          <button id="btn-redo" class="btn-icon tool" title="Redo (Ctrl+Y)" aria-label="Redo">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h1"/></svg>
+          </button>
+          <button id="btn-reset-timeline" class="btn secondary" title="Reset timeline to original">Reset timeline</button>
+        </div>
+      </div>
+
+      <div id="timeline" class="timeline">
+        <div id="segments" class="segments" aria-label="Timeline segments"></div>
+        <div id="speed-clips" class="speed-clips"></div>
+        <div id="playhead" class="playhead" role="slider" aria-label="Playhead" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0"></div>
+        <div class="timeline-ruler" id="timeline-ruler"></div>
+      </div>
+    </footer>
+  </div>
+
+  <script src="editor.js"></script>
+  <script src="export.js"></script>
+</body>
+</html>

@@ -1,0 +1,155 @@
+<div align="center">
+
+<img src="assets/hero.svg" alt="Mouse Studio — screen recording and editing, free and local" width="100%">
+
+<h1>🎬 Mouse Studio</h1>
+
+<p><b>Beautiful screen recordings with automatic zoom, smooth cursor motion, and click effects — right on your desktop, 100% free and offline.</b></p>
+
+<p>A local, open-source take on tools like Screen Studio. Record your screen, then polish it with cinematic auto-zoom, gradient backgrounds, and animated clicks. Export to MP4, WebM, or GIF.</p>
+
+<p>
+  <a href="#-quick-start"><img src="https://img.shields.io/badge/Get%20Started-5%20min-667eea?style=for-the-badge&logo=rocket&logoColor=white" alt="Get started"></a>
+  <a href="#-features"><img src="https://img.shields.io/badge/Features-Explore-764ba2?style=for-the-badge" alt="Features"></a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/Electron-33-47848F?logo=electron&logoColor=white" alt="Electron 33">
+  <img src="https://img.shields.io/badge/FFmpeg-bundled-007808?logo=ffmpeg&logoColor=white" alt="FFmpeg bundled">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platforms">
+  <img src="https://img.shields.io/badge/price-free-brightgreen" alt="Free">
+  <img src="https://img.shields.io/badge/data-100%25%20local-blue" alt="Local">
+  <img src="https://img.shields.io/badge/PRs-welcome-ff69b4" alt="PRs welcome">
+</p>
+
+</div>
+
+---
+
+## ✨ Why Mouse Studio?
+
+Polished product demos usually mean pricey subscriptions or cloud uploads. Mouse Studio gives you the good parts — **auto-zoom that follows your cursor, buttery cursor smoothing, and tasteful click animations** — as a free desktop app that never sends a single frame off your machine.
+
+> Record once. The editor does the cinematography.
+
+<div align="center">
+<img src="assets/workflow.svg" alt="Record then edit then export" width="90%">
+</div>
+
+---
+
+## 🚀 Features
+
+### 🎥 Recording
+- **Any screen or window** — pick your source from a dropdown.
+- **Cursor-free capture** — the real OS cursor is left out of the recording (`getDisplayMedia`), so the editor draws its own crisp cursor instead of baking in a jittery, shape-shifting one.
+- **Native cursor + click tracking** — every move and click is sampled and saved alongside the video for the editor to work with.
+- **Pause / resume** mid-take.
+
+### 🎨 Editing — the fun part
+| | |
+|---|---|
+| 🔍 **Auto-Zoom** | The frame smoothly zooms toward wherever your cursor is working. Tune zoom level and smoothness. |
+| 🖱️ **Custom Cursor** | Arrow, pointer hand, dot, or ring — in four sizes, with optional shadow and velocity-aware smoothing. |
+| 💥 **Click Animations** | Orb, pressure, or ripple effects with adjustable force. |
+| 🌈 **Backgrounds** | Preset gradients, real Windows / macOS wallpapers, solid colors, or your own image. |
+| 🖼️ **Framing** | Padding, corner radius, drop shadow, and aspect ratios (16:9, 4:3, 1:1, 9:16, auto). |
+| ⏱️ **Timeline** | Split, trim, delete segments, add speed-ramp segments, plus undo/redo. |
+| 👁️ **Preview zoom** | Scroll to zoom the preview and pan around — non-destructive, never touches the export. |
+
+### 📤 Export
+- **MP4** (H.264) · **WebM** (VP9) · **GIF** — quality presets, custom GIF frame rate.
+- Powered by a **bundled FFmpeg** — no separate install, no PATH fiddling.
+
+---
+
+## ⚡ Quick Start
+
+> **Prerequisites:** [Node.js](https://nodejs.org) 18 or newer.
+
+```bash
+# 1. Clone
+git clone https://github.com/moego0/demo-video-recorder.git
+cd demo-video-recorder
+
+# 2. Install (also pulls the bundled FFmpeg)
+npm install
+
+# 3. Launch
+npm start
+```
+
+That's it — the recorder window opens. Pick a source, hit **Record**, stop when done, and the editor opens automatically with your clip.
+
+---
+
+## 🎯 How to use
+
+1. **Record** — choose a screen or window, press **Record**. Do your thing, then **Stop**.
+2. **Edit** — the editor opens with your clip. Turn on **Auto Zoom**, pick a **background**, tweak the **cursor** and **click** styles. Scrub the **timeline** to trim or add speed segments.
+3. **Export** — click **Export**, choose MP4 / WebM / GIF and a quality, and save.
+
+⌨️ **Handy shortcuts:** `Space` play/pause · `S` split · `Del` delete segment · `Ctrl+Z` / `Ctrl+Y` undo/redo · `0` `+` `-` preview zoom.
+
+---
+
+## 🧱 Tech stack
+
+- **[Electron](https://www.electronjs.org/)** — cross-platform desktop shell.
+- **HTML5 Canvas** — the compositor. Recording and export share one `drawFrame()` renderer, so the preview matches the output exactly.
+- **[FFmpeg](https://ffmpeg.org/)** (`ffmpeg-static`) — MP4 / WebM / GIF encoding.
+- **[uiohook-napi](https://github.com/SnosMe/uiohook-napi)** — native mouse-click capture.
+- No frameworks, no build step — plain JS that's easy to read and hack on.
+
+---
+
+## 📁 Project structure
+
+```
+demo-video-recorder/
+├── main.js            # Electron main: capture sources, cursor/click tracking, FFmpeg export
+├── preload.js         # Secure IPC bridge (contextBridge)
+├── src/
+│   ├── recorder.html/.css/.js   # Recording window
+│   ├── editor.html/.css/.js     # Editor + canvas compositor (drawFrame)
+│   └── export.js                # Export dialog & pipeline
+├── backgrounds/       # Bundled wallpaper presets
+└── assets/            # README graphics
+```
+
+---
+
+## 🗺️ Roadmap
+
+- [ ] Webcam bubble overlay
+- [ ] Manual zoom keyframes on the timeline
+- [ ] Background music / audio track
+- [ ] Prebuilt installers (Windows `.exe`, macOS `.dmg`, Linux `AppImage`)
+- [ ] Cursor click sounds
+
+Have an idea? [Open an issue](https://github.com/moego0/demo-video-recorder/issues) — feature requests welcome.
+
+---
+
+## 🤝 Contributing
+
+Contributions of all sizes are welcome, from typo fixes to new export formats.
+
+1. Fork the repo and create a branch: `git checkout -b feature/your-idea`
+2. Make your change and test with `npm start`
+3. Open a pull request describing what and why
+
+If Mouse Studio saves you a subscription, a ⭐ on the repo genuinely helps others find it.
+
+---
+
+## 📝 License
+
+Released under the [MIT License](LICENSE) — free for personal and commercial use.
+
+---
+
+<div align="center">
+<sub>Built with Electron + Canvas + FFmpeg. Your recordings never leave your machine.</sub><br>
+<b>⭐ Star this repo if it helped you ship a better demo.</b>
+</div>

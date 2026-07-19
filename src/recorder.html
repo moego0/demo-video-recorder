@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mouse Studio - Recorder</title>
+  <link rel="stylesheet" href="recorder.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Mouse Studio</h1>
+      <p class="subtitle">Screen Recorder & Editor</p>
+    </header>
+
+    <div class="section">
+      <label for="source-select">Recording Source</label>
+      <select id="source-select" disabled>
+        <option value="">Select a screen or window...</option>
+      </select>
+    </div>
+
+    <div class="section">
+      <div class="status-row">
+        <span id="status" class="status idle">Ready to record</span>
+        <span id="timer" class="timer">00:00</span>
+      </div>
+    </div>
+
+    <div class="button-group">
+      <button id="btn-record" class="btn primary" disabled>Record</button>
+      <button id="btn-pause" class="btn secondary" disabled>Pause</button>
+      <button id="btn-resume" class="btn secondary" disabled>Resume</button>
+      <button id="btn-stop" class="btn danger" disabled>Stop</button>
+    </div>
+  </div>
+
+  <script src="recorder.js"></script>
+</body>
+</html>

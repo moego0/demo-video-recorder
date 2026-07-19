@@ -1,0 +1,52 @@
+<svg width="1000" height="240" viewBox="0 0 1000 240" fill="none" xmlns="http://www.w3.org/2000/svg" font-family="'Segoe UI', system-ui, -apple-system, sans-serif">
+  <defs>
+    <linearGradient id="c1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#667eea"/><stop offset="1" stop-color="#764ba2"/></linearGradient>
+    <linearGradient id="c2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4facfe"/><stop offset="1" stop-color="#00f2fe"/></linearGradient>
+    <linearGradient id="c3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#43e97b"/><stop offset="1" stop-color="#38f9d7"/></linearGradient>
+    <filter id="s" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#667eea" flood-opacity="0.25"/></filter>
+  </defs>
+  <rect width="1000" height="240" rx="16" fill="#faf9ff"/>
+
+  <!-- Step 1: Record -->
+  <g transform="translate(70, 60)" filter="url(#s)">
+    <rect x="0" y="0" width="240" height="120" rx="16" fill="#ffffff"/>
+    <circle cx="46" cy="46" r="26" fill="url(#c1)"/>
+    <circle cx="46" cy="46" r="9" fill="#ffffff"/>
+    <text x="86" y="42" font-size="19" font-weight="700" fill="#2c2a44">Record</text>
+    <text x="86" y="66" font-size="13" fill="#7b78a8">Screen, cursor</text>
+    <text x="86" y="84" font-size="13" fill="#7b78a8">&amp; clicks captured</text>
+  </g>
+
+  <!-- arrow -->
+  <path d="M320 120 L360 120" stroke="#c7c3e8" stroke-width="3" stroke-linecap="round"/>
+  <path d="M354 113 L364 120 L354 127" stroke="#c7c3e8" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Step 2: Edit -->
+  <g transform="translate(380, 60)" filter="url(#s)">
+    <rect x="0" y="0" width="240" height="120" rx="16" fill="#ffffff"/>
+    <g transform="translate(20, 20)">
+      <rect x="0" y="0" width="52" height="52" rx="14" fill="url(#c2)"/>
+      <path d="M14 34 Q26 12 40 30" stroke="#ffffff" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+      <circle cx="40" cy="30" r="4.5" fill="#ffffff"/>
+    </g>
+    <text x="86" y="42" font-size="19" font-weight="700" fill="#2c2a44">Edit</text>
+    <text x="86" y="66" font-size="13" fill="#7b78a8">Auto-zoom, speed,</text>
+    <text x="86" y="84" font-size="13" fill="#7b78a8">backgrounds, FX</text>
+  </g>
+
+  <path d="M630 120 L670 120" stroke="#c7c3e8" stroke-width="3" stroke-linecap="round"/>
+  <path d="M664 113 L674 120 L664 127" stroke="#c7c3e8" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Step 3: Export -->
+  <g transform="translate(690, 60)" filter="url(#s)">
+    <rect x="0" y="0" width="240" height="120" rx="16" fill="#ffffff"/>
+    <g transform="translate(20, 20)">
+      <rect x="0" y="0" width="52" height="52" rx="14" fill="url(#c3)"/>
+      <path d="M26 12 L26 34 M18 27 L26 35 L34 27" stroke="#ffffff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="14" y="40" width="24" height="4" rx="2" fill="#ffffff"/>
+    </g>
+    <text x="86" y="42" font-size="19" font-weight="700" fill="#2c2a44">Export</text>
+    <text x="86" y="66" font-size="13" fill="#7b78a8">MP4 · WebM · GIF</text>
+    <text x="86" y="84" font-size="13" fill="#7b78a8">via bundled FFmpeg</text>
+  </g>
+</svg>

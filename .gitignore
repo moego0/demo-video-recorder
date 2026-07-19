@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+out/
+build/
+
+# Recordings & exports (personal captures, not source)
+recordings/
+*.webm
+*.mp4
+*.gif
+!assets/**/*.gif
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Editor / OS cruft
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Agent / tooling internals
+.agent/
+tasks/
+.claude/

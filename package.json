@@ -1,0 +1,40 @@
+{
+  "name": "mouse-studio",
+  "version": "0.1.0",
+  "description": "Beautiful screen recordings with automatic zoom, smooth cursor motion, and click effects — free, local, and open source.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "keywords": [
+    "screen-recorder",
+    "screen-recording",
+    "electron",
+    "video-editor",
+    "auto-zoom",
+    "cursor",
+    "screencast",
+    "ffmpeg",
+    "demo",
+    "gif",
+    "mp4"
+  ],
+  "author": "moego0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/moego0/demo-video-recorder.git"
+  },
+  "bugs": {
+    "url": "https://github.com/moego0/demo-video-recorder/issues"
+  },
+  "homepage": "https://github.com/moego0/demo-video-recorder#readme",
+  "devDependencies": {
+    "electron": "^33.0.0"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0",
+    "ffprobe-static": "^3.1.0",
+    "uiohook-napi": "^1.5.4"
+  }
+}
