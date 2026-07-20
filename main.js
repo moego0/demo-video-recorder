@@ -60,11 +60,19 @@ const rec = {
   segStart: 0,        // Date.now() when the current segment started
   active: false,      // true between start-recording and stop-recording
   paused: false,
+  // True from a segment's ffmpeg spawn until its 'close'. This spans the drain
+  // after 'q' is sent (ffmpeg keeps capturing frames until it exits), so it —
+  // not rec.active or rec.proc — is what gates cursor/click sampling and the
+  // activeElapsed clock. Using it keeps the final frames' cursor/clicks captured
+  // and correctly timestamped instead of cutting off the moment stop is pressed.
+  capturing: false,
 };
 
 // Active (unpaused) elapsed ms — the timeline the concatenated video uses.
+// Anchored on rec.capturing (not rec.proc, which stopSegment nulls immediately)
+// so timestamps stay correct through the ffmpeg drain window.
 function activeElapsed() {
-  return rec.activeMs + (rec.proc && !rec.paused ? Date.now() - rec.segStart : 0);
+  return rec.activeMs + (rec.capturing && !rec.paused ? Date.now() - rec.segStart : 0);
 }
 
 // Map an absolute cursor point (DIP) to captured-video pixel space: scale to
@@ -92,7 +100,7 @@ try {
 }
 
 function onHookMouseDown(e) {
-  if (rec.paused || !rec.active) return;
+  if (rec.paused || !rec.capturing) return;
   // e.button: 1 = left, 2 = right, 3 = middle (uiohook convention)
   const point = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(point);
@@ -196,6 +204,14 @@ async function buildCaptureTarget(src) {
   const even = (n) => { n = Math.round(n); return n % 2 === 0 ? n : n - 1; };
   const isWindow = src.id.startsWith('window:');
 
+  // Safety net: window capture is Windows-only (see get-sources). On other
+  // platforms a window source would fall through to whole-display capture and
+  // silently record the wrong surface, so refuse it explicitly instead. The UI
+  // shouldn't offer window sources here, but a stale id must not slip through.
+  if (isWindow && process.platform !== 'win32') {
+    throw new Error('Window capture is not supported on this platform yet — please select a screen.');
+  }
+
   // -------- Windows: gdigrab --------
   if (process.platform === 'win32') {
     if (isWindow) {
@@ -237,9 +253,9 @@ async function buildCaptureTarget(src) {
   }
 
   // -------- macOS: avfoundation --------
-  // avfoundation captures a whole screen device (no sub-region), so window
-  // sources fall back to the display that contains them. `-capture_cursor 0`
-  // omits the OS cursor; the editor draws the styled one.
+  // Screen capture only (window sources are refused above). avfoundation
+  // captures a whole screen device; `-capture_cursor 0` omits the OS cursor so
+  // the editor draws the styled one.
   if (process.platform === 'darwin') {
     const disp = displayForSource(src);
     const sf = disp.scaleFactor || 1;
@@ -294,6 +310,9 @@ function startSegment() {
   rec.proc.on('error', (err) => console.error('ffmpeg segment error:', err.message));
   rec.pendingSeg = segPath;
   rec.segStart = Date.now();
+  // ffmpeg is now capturing frames; sampling stays on until this segment's
+  // 'close' (set false in stopSegment's finalize), covering the drain window.
+  rec.capturing = true;
 }
 
 // Gracefully stop the current segment (valid MP4 moov atom via 'q'), record its
@@ -309,7 +328,11 @@ function stopSegment() {
     const finalize = () => {
       if (done) return;
       done = true;
+      // Fold this segment's elapsed into activeMs, THEN stop counting it as
+      // live. Order matters: activeElapsed() reads rec.capturing, so flipping it
+      // before the add would drop the final segment's duration.
       rec.activeMs += Date.now() - rec.segStart;
+      rec.capturing = false;
       if (seg && fs.existsSync(seg)) rec.segments.push(seg);
       resolve();
     };
@@ -371,6 +394,7 @@ function cleanupRecording() {
   rec.pendingSeg = null;
   rec.active = false;
   rec.paused = false;
+  rec.capturing = false;
 }
 
 function createWindow() {
@@ -412,8 +436,14 @@ app.on('window-all-closed', () => {
 app.on('before-quit', cleanupRecording);
 
 ipcMain.handle('get-sources', async () => {
+  // Window capture is only correctly supported on Windows (we grab the window's
+  // fixed screen rect via DWM bounds). On macOS/Linux avfoundation/x11grab
+  // capture whole displays, so a window source would silently record its whole
+  // monitor (and possibly the wrong one). Rather than offer something we can't
+  // honor, only expose screen sources on those platforms.
+  const types = process.platform === 'win32' ? ['screen', 'window'] : ['screen'];
   const sources = await desktopCapturer.getSources({
-    types: ['screen', 'window'],
+    types,
     thumbnailSize: { width: 320, height: 180 },
   });
   // display_id lets us map a screen source to its physical-pixel rectangle.
@@ -432,7 +462,7 @@ function startTracking() {
   clickData = [];
   if (cursorInterval) clearInterval(cursorInterval);
   cursorInterval = setInterval(() => {
-    if (rec.paused || !rec.active) return;
+    if (rec.paused || !rec.capturing) return;
     const point = screen.getCursorScreenPoint();
     const display = screen.getDisplayNearestPoint(point);
     const scaleFactor = display.scaleFactor || 1;
@@ -516,10 +546,14 @@ ipcMain.handle('resume-recording', async () => {
 // or throws, all background resources (tracking, ffmpeg, temp dir) are torn down
 // in the finally via cleanupRecording() so nothing leaks on the error path.
 ipcMain.handle('stop-recording', async () => {
-  rec.active = false;
-  // Stop capture inputs first so no more samples/segments are produced while we
-  // finalize. Both are idempotent (cleanupRecording repeats them harmlessly).
+  // Close the current segment FIRST, while tracking is still live. ffmpeg keeps
+  // capturing frames until it processes 'q' and exits, so the cursor interval
+  // and click hook must stay active across that drain — sampling is gated on
+  // rec.capturing, which stopSegment() flips off only when ffmpeg emits 'close'.
+  // This is why we do NOT clear rec.active or stopTracking() up front: doing so
+  // would drop the cursor/clicks for the recording's final frames.
   if (!rec.paused) await stopSegment();
+  rec.active = false;
   rec.paused = false;
   stopTracking();
 
