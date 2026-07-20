@@ -22,6 +22,8 @@
   <img src="https://img.shields.io/badge/PRs-welcome-ff69b4" alt="PRs welcome">
 </p>
 
+<sub>Runs on Windows, macOS, and Linux. Screen capture uses FFmpeg per platform — <b>Windows (<code>gdigrab</code>) is the actively tested path</b>; macOS (<code>avfoundation</code>) and Linux (<code>x11grab</code>) follow FFmpeg's standard conventions and may need a permissions grant (macOS Screen Recording) or an X11 session (Linux; Wayland is not yet supported). Reports and PRs welcome.</sub>
+
 </div>
 
 ---
@@ -42,7 +44,7 @@ Polished product demos usually mean pricey subscriptions or cloud uploads. Mouse
 
 ### 🎥 Recording
 - **Any screen or window** — pick your source from a dropdown.
-- **Cursor-free capture** — the real OS cursor is left out of the recording (`getDisplayMedia`), so the editor draws its own crisp cursor instead of baking in a jittery, shape-shifting one.
+- **Cursor-free capture** — the real OS cursor is left out of the recording (FFmpeg screen grab: `gdigrab` on Windows, `avfoundation` on macOS, `x11grab` on Linux), so the editor draws its own crisp cursor instead of baking in a jittery, shape-shifting one. Your real cursor stays visible on screen while you record.
 - **Native cursor + click tracking** — every move and click is sampled and saved alongside the video for the editor to work with.
 - **Pause / resume** mid-take.
 

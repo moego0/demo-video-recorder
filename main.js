@@ -52,7 +52,9 @@ const rec = {
   segments: [],       // finished segment file paths, in order
   proc: null,         // currently running ffmpeg child (null while paused/stopped)
   pendingSeg: null,   // path the current proc is writing
-  inputArgs: [],      // ffmpeg -f gdigrab input args for the chosen source
+  format: null,       // ffmpeg input device: gdigrab (win) / x11grab (linux) / avfoundation (mac)
+  cursorArgs: [],     // per-format flag(s) that omit the OS cursor from the frames
+  inputArgs: [],      // ffmpeg input args for the chosen source (after the cursor flags)
   region: null,       // {x,y} physical-pixel origin to offset cursor coords (screen capture); null for window
   activeMs: 0,        // accumulated active recording time before the current segment
   segStart: 0,        // Date.now() when the current segment started
@@ -67,8 +69,9 @@ function activeElapsed() {
 
 // Map an absolute cursor point (DIP) to captured-video pixel space: scale to
 // physical pixels, then subtract the capture region origin so the styled cursor
-// lines up with the recorded frames (for screen capture; window capture keeps
-// absolute coords, matching the prior behavior).
+// lines up with the recorded frames. Both screen and window capture set a
+// region (window capture uses the window's fixed visible rect), so the editor
+// can normalize these coords against the captured video's dimensions.
 function mapPoint(point, scaleFactor) {
   let x = Math.round(point.x * scaleFactor);
   let y = Math.round(point.y * scaleFactor);
@@ -103,25 +106,173 @@ function onHookMouseDown(e) {
   });
 }
 
-// Build ffmpeg gdigrab input args + cursor-offset region for a capture source.
-function buildCaptureTarget(src) {
-  if (src.id.startsWith('window:')) {
-    // Window capture: match by exact title. Fragile on Windows (overlaps show
-    // through, breaks if minimized), but keeps the window option working.
-    return { inputArgs: ['-i', 'title=' + src.name], region: null };
-  }
-  // Screen capture: map the chosen display to its physical-pixel rectangle and
-  // grab that region of the desktop. Handles multi-monitor via offset.
+// Resolve the display an Electron source id refers to (falls back to primary).
+function displayForSource(src) {
   const displays = screen.getAllDisplays();
-  const disp = displays.find((d) => String(d.id) === String(src.display_id)) || screen.getPrimaryDisplay();
-  const sf = disp.scaleFactor || 1;
+  return displays.find((d) => String(d.id) === String(src.display_id)) || screen.getPrimaryDisplay();
+}
+
+// macOS: avfoundation addresses screens by a numeric device index that includes
+// cameras/mics first, so it can't be derived from Electron's display id — we
+// have to ask ffmpeg to enumerate its devices and parse the "Capture screen N"
+// lines. Returns an ordered list of avfoundation indices, one per screen.
+function listMacScreenIndices() {
+  return new Promise((resolve) => {
+    if (!ffmpegPath) return resolve([]);
+    // -list_devices prints to stderr and exits non-zero (no real input); that's
+    // expected, so we parse stderr regardless of exit code.
+    const proc = spawn(ffmpegPath, ['-f', 'avfoundation', '-list_devices', 'true', '-i', '']);
+    let out = '';
+    proc.stderr.on('data', (d) => { out += d.toString(); });
+    proc.on('error', () => resolve([]));
+    proc.on('close', () => {
+      const idx = [];
+      for (const line of out.split('\n')) {
+        // e.g. "[AVFoundation indev @ 0x..] [1] Capture screen 0"
+        const m = line.match(/\[(\d+)\]\s+Capture screen/i);
+        if (m) idx.push(Number(m[1]));
+      }
+      resolve(idx);
+    });
+  });
+}
+
+// Windows: resolve a window source's VISIBLE screen rectangle in physical
+// pixels. Electron window source ids are "window:<HWND>:0", so we parse the
+// HWND and query DWM's extended-frame bounds (DwmGetWindowAttribute /
+// DWMWA_EXTENDED_FRAME_BOUNDS). We use that rather than GetWindowRect because
+// GetWindowRect includes the invisible ~8px drop-shadow border, which would
+// misalign the capture. Returns {x,y,w,h} or null on failure.
+function getWindowRect(sourceId) {
+  return new Promise((resolve) => {
+    const m = /^window:(\d+):/.exec(sourceId);
+    if (!m) return resolve(null);
+    const hwnd = m[1];
+    const script = `
+$sig = @'
+using System;
+using System.Runtime.InteropServices;
+public class WinRect {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT r, int size);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
+}
+'@
+Add-Type -TypeDefinition $sig
+$h = [IntPtr]${hwnd}
+$r = New-Object WinRect+RECT
+# 9 = DWMWA_EXTENDED_FRAME_BOUNDS
+$ok = [WinRect]::DwmGetWindowAttribute($h, 9, [ref]$r, [System.Runtime.InteropServices.Marshal]::SizeOf($r))
+if ($ok -ne 0) { [WinRect]::GetWindowRect($h, [ref]$r) | Out-Null }
+Write-Output ("{0} {1} {2} {3}" -f $r.L, $r.T, $r.R, $r.B)
+`;
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    const proc = spawn('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-EncodedCommand', encoded,
+    ], { windowsHide: true });
+    let out = '';
+    proc.stdout.on('data', (d) => { out += d.toString(); });
+    proc.on('error', () => resolve(null));
+    proc.on('close', () => {
+      const p = out.trim().split(/\s+/).map(Number);
+      if (p.length !== 4 || p.some((n) => !Number.isFinite(n))) return resolve(null);
+      const [l, t, r, b] = p;
+      const w = r - l, h = b - t;
+      if (w <= 0 || h <= 0) return resolve(null);
+      resolve({ x: l, y: t, w, h });
+    });
+  });
+}
+
+// Build the ffmpeg capture spec for a source, per platform. Returns:
+//   format     — the ffmpeg input device (-f)
+//   cursorArgs — flag(s) that omit the OS cursor from the frames
+//   inputArgs  — the rest of the input spec (region/size + -i)
+//   region     — {x,y} physical-pixel origin to subtract from cursor coords, or null
+// Windows (gdigrab) is the verified path; macOS (avfoundation) and Linux
+// (x11grab) follow ffmpeg's documented conventions.
+async function buildCaptureTarget(src) {
   const even = (n) => { n = Math.round(n); return n % 2 === 0 ? n : n - 1; };
+  const isWindow = src.id.startsWith('window:');
+
+  // -------- Windows: gdigrab --------
+  if (process.platform === 'win32') {
+    if (isWindow) {
+      // Window capture: grab the window's FIXED visible screen rectangle (via
+      // DWM bounds) rather than `title=<name>`. This is essential for cursor
+      // alignment — it gives us a region origin so cursor/click coords map into
+      // the window-sized video's pixel space (title= capture has no origin, so
+      // the editor would normalize absolute screen coords against the smaller
+      // window video and misplace the cursor/zoom). Capturing a fixed rect also
+      // avoids the title= quirks (following the window as it moves). Overlaps
+      // still show through — that's inherent to desktop-region grabbing.
+      const rect = await getWindowRect(src.id);
+      if (rect) {
+        const w = even(rect.w), h = even(rect.h);
+        return {
+          format: 'gdigrab',
+          cursorArgs: ['-draw_mouse', '0'],
+          inputArgs: ['-offset_x', String(rect.x), '-offset_y', String(rect.y), '-video_size', `${w}x${h}`, '-i', 'desktop'],
+          region: { x: rect.x, y: rect.y },
+        };
+      }
+      // Fallback: if the window rect couldn't be resolved, fall back to title=
+      // capture. Cursor alignment will be off, but recording still works.
+      console.warn('Could not resolve window rect; falling back to title= capture (cursor may be misaligned).');
+      return { format: 'gdigrab', cursorArgs: ['-draw_mouse', '0'], inputArgs: ['-i', 'title=' + src.name], region: null };
+    }
+    const disp = displayForSource(src);
+    const sf = disp.scaleFactor || 1;
+    const x = Math.round(disp.bounds.x * sf);
+    const y = Math.round(disp.bounds.y * sf);
+    const w = even(disp.bounds.width * sf);   // even dims required by yuv420p/libx264
+    const h = even(disp.bounds.height * sf);
+    return {
+      format: 'gdigrab',
+      cursorArgs: ['-draw_mouse', '0'],
+      inputArgs: ['-offset_x', String(x), '-offset_y', String(y), '-video_size', `${w}x${h}`, '-i', 'desktop'],
+      region: { x, y },
+    };
+  }
+
+  // -------- macOS: avfoundation --------
+  // avfoundation captures a whole screen device (no sub-region), so window
+  // sources fall back to the display that contains them. `-capture_cursor 0`
+  // omits the OS cursor; the editor draws the styled one.
+  if (process.platform === 'darwin') {
+    const disp = displayForSource(src);
+    const sf = disp.scaleFactor || 1;
+    const x = Math.round(disp.bounds.x * sf);
+    const y = Math.round(disp.bounds.y * sf);
+    const screens = await listMacScreenIndices();
+    // Map the chosen display to an avfoundation screen index by ordering
+    // displays left-to-right/top-to-bottom (best-effort — avfoundation does not
+    // expose which index maps to which display).
+    const ordered = screen.getAllDisplays().slice().sort((a, b) => (a.bounds.x - b.bounds.x) || (a.bounds.y - b.bounds.y));
+    const ord = Math.max(0, ordered.findIndex((d) => d.id === disp.id));
+    const deviceIndex = screens.length ? (screens[ord] != null ? screens[ord] : screens[0]) : 0;
+    return {
+      format: 'avfoundation',
+      cursorArgs: ['-capture_cursor', '0'],
+      inputArgs: ['-i', `${deviceIndex}:none`],
+      region: { x, y },
+    };
+  }
+
+  // -------- Linux: x11grab --------
+  // Symmetric to gdigrab: grab a region of the X display at an offset.
+  const disp = displayForSource(src);
+  const sf = disp.scaleFactor || 1;
   const x = Math.round(disp.bounds.x * sf);
   const y = Math.round(disp.bounds.y * sf);
-  const w = even(disp.bounds.width * sf);   // even dims required by yuv420p/libx264
+  const w = even(disp.bounds.width * sf);
   const h = even(disp.bounds.height * sf);
+  const xdisplay = process.env.DISPLAY || ':0.0';
   return {
-    inputArgs: ['-offset_x', String(x), '-offset_y', String(y), '-video_size', `${w}x${h}`, '-i', 'desktop'],
+    format: 'x11grab',
+    cursorArgs: ['-draw_mouse', '0'],
+    inputArgs: ['-video_size', `${w}x${h}`, '-i', `${xdisplay}+${x},${y}`],
     region: { x, y },
   };
 }
@@ -130,8 +281,10 @@ function buildCaptureTarget(src) {
 function startSegment() {
   if (!ffmpegPath) throw new Error('ffmpeg not available (run npm install)');
   const segPath = path.join(rec.dir, `seg-${rec.segments.length}.mp4`);
+  // Cursor-omit flags must precede -i (they're input options). Format and flags
+  // are resolved per-platform in buildCaptureTarget (gdigrab/x11grab/avfoundation).
   const args = [
-    '-f', 'gdigrab', '-draw_mouse', '0', '-framerate', '30',
+    '-f', rec.format, ...rec.cursorArgs, '-framerate', '30',
     ...rec.inputArgs,
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
     '-y', segPath,
@@ -195,6 +348,31 @@ function killRecording() {
   }
 }
 
+// Remove the temp segment dir and its contents (best effort).
+function removeTempDir() {
+  if (!rec.dir) return;
+  try {
+    for (const f of fs.readdirSync(rec.dir)) fs.unlinkSync(path.join(rec.dir, f));
+    fs.rmdirSync(rec.dir);
+  } catch (_) { /* best effort */ }
+  rec.dir = null;
+}
+
+// Tear down ALL recording resources and reset to an inactive state: cursor
+// interval, uiohook listener, any live ffmpeg segment, and the temp dir. Safe
+// to call on a partially-started recording and safe to call more than once
+// (every step is idempotent), so both the start-error path and the stop path
+// can converge here without leaking background work.
+function cleanupRecording() {
+  stopTracking();
+  killRecording();
+  removeTempDir();
+  rec.segments = [];
+  rec.pendingSeg = null;
+  rec.active = false;
+  rec.paused = false;
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 720,
@@ -228,8 +406,10 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-// Kill any live ffmpeg segment on the way out so we don't orphan a process.
-app.on('before-quit', killRecording);
+// Tear down any in-progress recording on the way out (kills the ffmpeg segment,
+// stops tracking, removes the temp dir) so we don't orphan a process or leak a
+// temp directory when the app quits mid-recording.
+app.on('before-quit', cleanupRecording);
 
 ipcMain.handle('get-sources', async () => {
   const sources = await desktopCapturer.getSources({
@@ -288,24 +468,33 @@ function stopTracking() {
 }
 
 // Start a recording of the chosen source. Spawns the first ffmpeg segment and
-// starts cursor/click tracking.
+// starts cursor/click tracking. If any startup step throws, all resources
+// acquired so far are torn down so nothing keeps running in the background.
 ipcMain.handle('start-recording', async (event, sourceId) => {
   const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
   const src = sources.find((s) => s.id === sourceId) || sources[0];
   if (!src) throw new Error('capture source not found');
 
-  const target = buildCaptureTarget(src);
-  rec.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mouse-studio-rec-'));
-  rec.segments = [];
-  rec.inputArgs = target.inputArgs;
-  rec.region = target.region;
-  rec.activeMs = 0;
-  rec.active = true;
-  rec.paused = false;
+  try {
+    const target = await buildCaptureTarget(src);
+    rec.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mouse-studio-rec-'));
+    rec.segments = [];
+    rec.format = target.format;
+    rec.cursorArgs = target.cursorArgs;
+    rec.inputArgs = target.inputArgs;
+    rec.region = target.region;
+    rec.activeMs = 0;
+    rec.active = true;
+    rec.paused = false;
 
-  startTracking();
-  startSegment();
-  return true;
+    startTracking();
+    startSegment();
+    return true;
+  } catch (err) {
+    // Partial startup (temp dir, tracking, or a spawned segment) must not leak.
+    cleanupRecording();
+    throw err;
+  }
 });
 
 ipcMain.handle('pause-recording', async () => {
@@ -323,32 +512,39 @@ ipcMain.handle('resume-recording', async () => {
 });
 
 // Stop recording: close the current segment, concat all segments into the final
-// video, write cursor/click tracks, and return the paths.
+// video, write cursor/click tracks, and return the paths. Whether this succeeds
+// or throws, all background resources (tracking, ffmpeg, temp dir) are torn down
+// in the finally via cleanupRecording() so nothing leaks on the error path.
 ipcMain.handle('stop-recording', async () => {
   rec.active = false;
+  // Stop capture inputs first so no more samples/segments are produced while we
+  // finalize. Both are idempotent (cleanupRecording repeats them harmlessly).
   if (!rec.paused) await stopSegment();
   rec.paused = false;
   stopTracking();
 
-  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const recordingsDir = path.join(__dirname, 'recordings');
-  fs.mkdirSync(recordingsDir, { recursive: true });
-  const videoPath = path.join(recordingsDir, `recording-${timestamp}.mp4`);
-  const cursorPath = path.join(recordingsDir, `cursor-${timestamp}.json`);
-  const clickPath = path.join(recordingsDir, `clicks-${timestamp}.json`);
+  // Snapshot the tracks now — cleanupRecording() below leaves cursorData/
+  // clickData intact, but capture them explicitly so intent is clear.
+  const cursorTrack = cursorData || [];
+  const clickTrack = clickData || [];
 
-  await concatSegments(videoPath);
-  fs.writeFileSync(cursorPath, JSON.stringify(cursorData || []));
-  fs.writeFileSync(clickPath, JSON.stringify(clickData || []));
-
-  // Clean up the temp segment dir.
   try {
-    for (const f of fs.readdirSync(rec.dir)) fs.unlinkSync(path.join(rec.dir, f));
-    fs.rmdirSync(rec.dir);
-  } catch (_) { /* best effort */ }
-  rec.dir = null;
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const recordingsDir = path.join(__dirname, 'recordings');
+    fs.mkdirSync(recordingsDir, { recursive: true });
+    const videoPath = path.join(recordingsDir, `recording-${timestamp}.mp4`);
+    const cursorPath = path.join(recordingsDir, `cursor-${timestamp}.json`);
+    const clickPath = path.join(recordingsDir, `clicks-${timestamp}.json`);
 
-  return { videoPath, cursorPath, clickPath };
+    await concatSegments(videoPath);
+    fs.writeFileSync(cursorPath, JSON.stringify(cursorTrack));
+    fs.writeFileSync(clickPath, JSON.stringify(clickTrack));
+
+    return { videoPath, cursorPath, clickPath };
+  } finally {
+    // Always release resources and clear state, even if concat/write threw.
+    cleanupRecording();
+  }
 });
 
 ipcMain.handle('open-editor', async (event, videoPath, cursorPath, clickPath) => {
