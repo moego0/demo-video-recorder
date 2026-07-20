@@ -1,10 +1,15 @@
-let mediaRecorder = null;
-let recordedChunks = [];
+// Recorder UI — drives the ffmpeg recording engine in the main process via IPC.
+// Recording captures the screen WITHOUT the OS cursor (ffmpeg gdigrab
+// -draw_mouse 0) while the real cursor stays visible on screen; the editor
+// later draws a styled cursor from the sampled positions. This fixes the
+// "two cursors in the recording" bug.
+
 let selectedSourceId = null;
+let recState = 'idle'; // 'idle' | 'recording' | 'paused'
+let busy = false;      // guards against double-clicks during async IPC
 let timerInterval = null;
-let startTime = 0;
-let pausedTime = 0;
-let isPaused = false;
+let startTime = 0;     // Date.now() of the current active stretch
+let activeMs = 0;      // accumulated active (unpaused) ms
 
 const sourceSelect = document.getElementById('source-select');
 const statusEl = document.getElementById('status');
@@ -36,101 +41,77 @@ sourceSelect.addEventListener('change', () => {
   updateButtonStates();
 });
 
-// Acquire a screen-capture stream WITHOUT the OS cursor. getDisplayMedia with
-// cursor:'never' asks Chromium to omit the real cursor from the frames; the
-// main-process request handler grants the pre-selected source. Falls back to
-// the legacy getUserMedia path (which always includes the cursor) if the
-// newer API is unavailable so recording still works.
-async function getCaptureStream(sourceId) {
-  await api.setCaptureSource(sourceId);
-  try {
-    const stream = await navigator.mediaDevices.getDisplayMedia({
-      audio: false,
-      video: { cursor: 'never', frameRate: 30 },
-    });
-    return stream;
-  } catch (err) {
-    console.warn('getDisplayMedia(cursor:never) failed, falling back:', err.message);
-    return navigator.mediaDevices.getUserMedia({
-      video: {
-        mandatory: {
-          chromeMediaSource: 'desktop',
-          chromeMediaSourceId: sourceId,
-        },
-      },
-    });
-  }
-}
-
 btnRecord.addEventListener('click', async () => {
-  if (!selectedSourceId) return;
-
+  if (!selectedSourceId || recState !== 'idle' || busy) return;
+  busy = true;
   try {
-    const stream = await getCaptureStream(selectedSourceId);
-
-    mediaRecorder = new MediaRecorder(stream, {
-      mimeType: 'video/webm;codecs=vp9',
-      videoBitsPerSecond: 8000000,
-    });
-
-    recordedChunks = [];
-    mediaRecorder.ondataavailable = (e) => {
-      if (e.data.size > 0) recordedChunks.push(e.data);
-    };
-
-    mediaRecorder.onstop = async () => {
-      const blob = new Blob(recordedChunks, { type: 'video/webm' });
-      const arrayBuffer = await blob.arrayBuffer();
-      const track = await api.stopCursorCapture();
-      const cursorTrack = track && track.cursor ? track.cursor : (Array.isArray(track) ? track : []);
-      const clickTrack = track && track.clicks ? track.clicks : [];
-      const { videoPath, cursorPath, clickPath } = await api.saveRecording(arrayBuffer, cursorTrack, clickTrack);
-      await api.openEditor(videoPath, cursorPath, clickPath);
-      resetUI();
-    };
-
-    mediaRecorder.start(100);
-    await api.startCursorCapture();
-
+    await api.startRecording(selectedSourceId);
+    recState = 'recording';
+    activeMs = 0;
     startTime = Date.now();
-    pausedTime = 0;
-    isPaused = false;
     startTimer();
-
     setStatus('Recording', 'recording');
-    updateButtonStates();
   } catch (err) {
     console.error('Recording failed:', err);
     setStatus('Recording failed', 'idle');
+  } finally {
+    busy = false;
+    updateButtonStates();
   }
 });
 
-btnPause.addEventListener('click', () => {
-  if (mediaRecorder && mediaRecorder.state === 'recording') {
-    mediaRecorder.pause();
-    isPaused = true;
-    pausedTime = Date.now() - startTime;
+btnPause.addEventListener('click', async () => {
+  if (recState !== 'recording' || busy) return;
+  busy = true;
+  try {
+    await api.pauseRecording();
+    activeMs += Date.now() - startTime;
+    recState = 'paused';
     stopTimer();
     setStatus('Paused', 'paused');
+  } catch (err) {
+    console.error('Pause failed:', err);
+  } finally {
+    busy = false;
     updateButtonStates();
   }
 });
 
-btnResume.addEventListener('click', () => {
-  if (mediaRecorder && mediaRecorder.state === 'paused') {
-    mediaRecorder.resume();
-    isPaused = false;
-    startTime = Date.now() - pausedTime;
+btnResume.addEventListener('click', async () => {
+  if (recState !== 'paused' || busy) return;
+  busy = true;
+  try {
+    await api.resumeRecording();
+    recState = 'recording';
+    startTime = Date.now();
     startTimer();
     setStatus('Recording', 'recording');
+  } catch (err) {
+    console.error('Resume failed:', err);
+  } finally {
+    busy = false;
     updateButtonStates();
   }
 });
 
-btnStop.addEventListener('click', () => {
-  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-    mediaRecorder.stop();
-    stopTimer();
+btnStop.addEventListener('click', async () => {
+  if (recState === 'idle' || busy) return;
+  busy = true;
+  stopTimer();
+  setStatus('Processing...', 'paused');
+  updateButtonStates();
+  try {
+    const { videoPath, cursorPath, clickPath } = await api.stopRecording();
+    await api.openEditor(videoPath, cursorPath, clickPath);
+    recState = 'idle';
+    resetUI();
+  } catch (err) {
+    console.error('Stop failed:', err);
+    setStatus('Failed to save recording', 'idle');
+    recState = 'idle';
+  } finally {
+    busy = false;
+    updateButtonStates();
   }
 });
 
@@ -147,7 +128,7 @@ function stopTimer() {
 }
 
 function updateTimer() {
-  const elapsed = isPaused ? pausedTime : Date.now() - startTime;
+  const elapsed = activeMs + (recState === 'recording' ? Date.now() - startTime : 0);
   const secs = Math.floor(elapsed / 1000);
   const mins = Math.floor(secs / 60);
   const remainingSecs = secs % 60;
@@ -161,22 +142,21 @@ function setStatus(text, type) {
 
 function updateButtonStates() {
   const hasSource = !!selectedSourceId;
-  const isRecording = mediaRecorder && mediaRecorder.state === 'recording';
-  const isPausedState = mediaRecorder && mediaRecorder.state === 'paused';
+  const isRecording = recState === 'recording';
+  const isPausedState = recState === 'paused';
   const isActive = isRecording || isPausedState;
 
-  btnRecord.disabled = !hasSource || isActive;
-  btnPause.disabled = !isRecording;
-  btnResume.disabled = !isPausedState;
-  btnStop.disabled = !isActive;
-  sourceSelect.disabled = isActive;
+  btnRecord.disabled = !hasSource || isActive || busy;
+  btnPause.disabled = !isRecording || busy;
+  btnResume.disabled = !isPausedState || busy;
+  btnStop.disabled = !isActive || busy;
+  sourceSelect.disabled = isActive || busy;
 }
 
 function resetUI() {
-  mediaRecorder = null;
-  recordedChunks = [];
   selectedSourceId = null;
   sourceSelect.value = '';
+  activeMs = 0;
   stopTimer();
   timerEl.textContent = '00:00';
   setStatus('Ready to record', 'idle');
