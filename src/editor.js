@@ -65,8 +65,8 @@ const editorState = {
   shadow: true,
   shadowBlur: 20,
   autoZoom: true,
-  zoomLevel: 1.5,
-  smoothness: 0.08,
+  zoomLevel: 1.2,
+  smoothness: 0.04,
   // custom cursor
   cursorEnabled: true,
   cursorShape: 'arrow',
@@ -487,9 +487,9 @@ function drawFrame(t, target, tctx, advance) {
   if (cur) {
     if (advance && st.cursorSmooth) {
       // Velocity-adaptive follow: gentle easing for small moves (keeps motion
-      // smooth), but snap toward the target as distance grows so the overlay
-      // never trails behind the real (baked-in) cursor on fast flicks — which
-      // was letting the OS cursor poke out from under the cover.
+      // smooth), but snap toward the target as distance grows so the synthetic
+      // cursor stays on the recorded pointer position during fast flicks
+      // instead of lagging behind and drifting off the intended target.
       const dist = Math.hypot(cur.x - st._curX, cur.y - st._curY);
       const k = clamp(0.4 + dist * 6, 0.4, 1);
       st._curX = lerp(st._curX, cur.x, k);
@@ -518,9 +518,9 @@ function drawFrame(t, target, tctx, advance) {
   // custom cursor overlay
   if (st.cursorEnabled && cur) {
     const px = dx + curX * dw, py = dy + curY * dh;
-    // Base 28px keeps the synthetic cursor comfortably larger than the real
-    // OS cursor baked into the recording, so it fully occludes it instead of
-    // leaving the real arrow poking out around the edges.
+    // Base 28px sizes the synthetic cursor to read clearly at typical zoom
+    // levels; the recording itself is cursor-free (see the WGC note in
+    // main.js), so this is purely a visual-scale choice, not a cover-up.
     const cs = (CURSOR_SIZES[st.cursorSize] || 1.1) * 28 * res * Math.max(1, scale * 0.9);
     tctx.save();
     tctx.translate(px, py);
