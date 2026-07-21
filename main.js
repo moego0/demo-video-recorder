@@ -51,6 +51,7 @@ const rec = {
   dir: null,          // temp dir holding this recording's segments
   segments: [],       // finished segment file paths, in order
   proc: null,         // currently running ffmpeg child (null while paused/stopped)
+  drainProc: null,    // ffmpeg child process currently draining after 'q' sent
   pendingSeg: null,   // path the current proc is writing
   format: null,       // ffmpeg input device: gdigrab (win) / x11grab (linux) / avfoundation (mac)
   cursorArgs: [],     // per-format flag(s) that omit the OS cursor from the frames
@@ -323,11 +324,13 @@ function stopSegment() {
     const seg = rec.pendingSeg;
     if (!proc) return resolve();
     rec.proc = null;
+    rec.drainProc = proc;
     rec.pendingSeg = null;
     let done = false;
     const finalize = () => {
       if (done) return;
       done = true;
+      if (rec.drainProc === proc) rec.drainProc = null;
       // Fold this segment's elapsed into activeMs, THEN stop counting it as
       // live. Order matters: activeElapsed() reads rec.capturing, so flipping it
       // before the add would drop the final segment's duration.
@@ -363,11 +366,15 @@ async function concatSegments(finalPath) {
   await runFfmpeg(['-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', '-y', finalPath]);
 }
 
-// Kill any live segment without waiting (app teardown).
+// Kill any live or draining segment without waiting (app teardown).
 function killRecording() {
   if (rec.proc) {
     try { rec.proc.kill(); } catch (_) {}
     rec.proc = null;
+  }
+  if (rec.drainProc) {
+    try { rec.drainProc.kill(); } catch (_) {}
+    rec.drainProc = null;
   }
 }
 
