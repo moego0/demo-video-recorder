@@ -65,7 +65,16 @@ Polished product demos usually mean pricey subscriptions or cloud uploads. Mouse
 
 ---
 
-## ⚡ Quick Start
+## 📦 Downloads
+
+Ready-to-use desktop apps are available on the **[GitHub Releases](https://github.com/moego0/demo-video-recorder/releases)** page:
+
+- **Windows**: Download `Mouse-Studio-Setup-*.exe` (Installer) or `Mouse-Studio-*.exe` (Standalone Portable).
+- **macOS**: Download `Mouse-Studio-*.dmg` or `.zip`.
+
+---
+
+## ⚡ Quick Start (Running from Source)
 
 > **Prerequisites:** [Node.js](https://nodejs.org) 18 or newer.
 
@@ -79,6 +88,9 @@ npm install
 
 # 3. Launch
 npm start
+
+# 4. Build standalone installer locally (optional)
+npm run dist
 ```
 
 That's it — the recorder window opens. Pick a source, hit **Record**, stop when done, and the editor opens automatically with your clip.
@@ -126,7 +138,7 @@ demo-video-recorder/
 - [ ] Webcam bubble overlay
 - [ ] Manual zoom keyframes on the timeline
 - [ ] Background music / audio track
-- [ ] Prebuilt installers (Windows `.exe`, macOS `.dmg`, Linux `AppImage`)
+- [x] Prebuilt installers (Windows `.exe`, macOS `.dmg` / `.zip`)
 - [ ] Cursor click sounds
 
 Have an idea? [Open an issue](https://github.com/moego0/demo-video-recorder/issues) — feature requests welcome.
