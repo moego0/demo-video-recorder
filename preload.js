@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
+  platform: process.platform,
   getSources: () => ipcRenderer.invoke('get-sources'),
   // ffmpeg-based recording engine (captures screen without the OS cursor while
   // the real cursor stays visible on screen; the editor draws the styled one).

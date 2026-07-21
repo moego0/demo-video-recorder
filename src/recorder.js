@@ -22,7 +22,12 @@ const btnStop = document.getElementById('btn-stop');
 async function loadSources() {
   try {
     const sources = await api.getSources();
-    sourceSelect.innerHTML = '<option value="">Select a screen or window...</option>';
+    // Window capture is only offered on Windows (main.js filters get-sources on
+    // other platforms), so the placeholder reflects what's actually selectable.
+    const placeholder = api.platform === 'win32'
+      ? 'Select a screen or window...'
+      : 'Select a screen...';
+    sourceSelect.innerHTML = `<option value="">${placeholder}</option>`;
     sources.forEach((s) => {
       const opt = document.createElement('option');
       opt.value = s.id;
@@ -53,7 +58,9 @@ btnRecord.addEventListener('click', async () => {
     setStatus('Recording', 'recording');
   } catch (err) {
     console.error('Recording failed:', err);
-    setStatus('Recording failed', 'idle');
+    // Surface the actual reason (e.g. unsupported window capture) rather than a
+    // generic message, so the user knows what to do.
+    setStatus(err && err.message ? err.message.replace(/^Error:\s*/, '') : 'Recording failed', 'idle');
   } finally {
     busy = false;
     updateButtonStates();
