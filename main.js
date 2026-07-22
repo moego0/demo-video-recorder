@@ -4,6 +4,10 @@ const fs = require('fs');
 const os = require('os');
 const { spawn, spawnSync } = require('child_process');
 
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
+
 // ffmpeg-static exports the path to a bundled ffmpeg binary.
 let ffmpegPath = null;
 try {
@@ -674,4 +678,126 @@ ipcMain.handle('export-gif', async (event, buffer, options) => {
     fs.existsSync(tmp) && fs.unlinkSync(tmp);
     fs.existsSync(palette) && fs.unlinkSync(palette);
   }
+});
+
+let cachedHwEncoder = undefined;
+function getBestH264Encoder() {
+  if (cachedHwEncoder !== undefined) return cachedHwEncoder;
+  if (!ffmpegPath) { cachedHwEncoder = null; return null; }
+  try {
+    const res = spawnSync(ffmpegPath, ['-hide_banner', '-encoders']);
+    const str = (res.stdout || '').toString() + (res.stderr || '').toString();
+    if (process.platform === 'win32') {
+      if (str.includes('h264_nvenc')) cachedHwEncoder = 'h264_nvenc';
+      else if (str.includes('h264_qsv')) cachedHwEncoder = 'h264_qsv';
+      else if (str.includes('h264_amf')) cachedHwEncoder = 'h264_amf';
+      else if (str.includes('h264_mf')) cachedHwEncoder = 'h264_mf';
+      else cachedHwEncoder = null;
+    } else if (process.platform === 'darwin') {
+      if (str.includes('h264_videotoolbox')) cachedHwEncoder = 'h264_videotoolbox';
+      else cachedHwEncoder = null;
+    } else if (process.platform === 'linux') {
+      if (str.includes('h264_nvenc')) cachedHwEncoder = 'h264_nvenc';
+      else if (str.includes('h264_vaapi')) cachedHwEncoder = 'h264_vaapi';
+      else cachedHwEncoder = null;
+    }
+  } catch (_) {
+    cachedHwEncoder = null;
+  }
+  return cachedHwEncoder;
+}
+
+let activeExport = null;
+
+ipcMain.handle('get-gpu-encoder', () => {
+  return getBestH264Encoder();
+});
+
+ipcMain.handle('export-stream-start', async (event, options) => {
+  if (!ffmpegPath) throw new Error('ffmpeg not available (run npm install)');
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const format = options.format || 'mp4';
+  const fps = options.fps || 60;
+  const quality = options.quality || 'high';
+  const useGpu = options.useGpu !== false;
+
+  const ext = format === 'gif' ? 'gif' : format === 'webm' ? 'webm' : 'mp4';
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    title: 'Export video',
+    defaultPath: path.join(app.getPath('videos'), 'mouse-studio-export.' + ext),
+    filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+  });
+  if (canceled || !filePath) return null;
+
+  const args = ['-y', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-framerate', String(fps), '-i', '-'];
+
+  let hwEncoder = null;
+  if (format === 'mp4') {
+    if (useGpu) hwEncoder = getBestH264Encoder();
+    if (hwEncoder === 'h264_nvenc') {
+      args.push('-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', quality === 'medium' ? '24' : '19', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
+    } else if (hwEncoder === 'h264_videotoolbox') {
+      args.push('-c:v', 'h264_videotoolbox', '-b:v', quality === 'medium' ? '8M' : '16M', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
+    } else if (hwEncoder === 'h264_qsv') {
+      args.push('-c:v', 'h264_qsv', '-preset', 'fast', '-global_quality', quality === 'medium' ? '25' : '20', '-pix_fmt', 'nv12', '-movflags', '+faststart');
+    } else if (hwEncoder === 'h264_amf') {
+      args.push('-c:v', 'h264_amf', '-quality', 'quality', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
+    } else if (hwEncoder === 'h264_mf') {
+      args.push('-c:v', 'h264_mf', '-rate_control', 'vbr', '-quality', '70', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
+    } else {
+      args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', quality === 'medium' ? '23' : '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
+    }
+  } else if (format === 'webm') {
+    args.push('-c:v', 'libvpx-vp9', '-b:v', quality === 'medium' ? '6M' : '12M', '-pix_fmt', 'yuv420p');
+  } else if (format === 'gif') {
+    const w = options.width || 640;
+    args.push('-vf', `fps=${fps},scale=${w}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse`, '-f', 'gif');
+  }
+
+  args.push(filePath);
+
+  const proc = spawn(ffmpegPath, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+  let stderr = '';
+  proc.stderr.on('data', (d) => { stderr += d.toString(); });
+
+  const exitPromise = new Promise((resolve, reject) => {
+    proc.on('error', reject);
+    proc.on('close', (code) => {
+      if (code === 0) resolve(filePath);
+      else reject(new Error('FFmpeg export failed (code ' + code + '): ' + stderr.slice(-400)));
+    });
+  });
+
+  activeExport = { proc, filePath, exitPromise };
+  return { filePath, hwEncoder: hwEncoder || 'CPU (libx264)' };
+});
+
+ipcMain.handle('export-stream-frame', async (event, arrayBuffer) => {
+  if (!activeExport || !activeExport.proc) throw new Error('No active export session');
+  const buffer = Buffer.from(arrayBuffer);
+  const ok = activeExport.proc.stdin.write(buffer);
+  if (!ok) {
+    await new Promise((resolve) => activeExport.proc.stdin.once('drain', resolve));
+  }
+  return true;
+});
+
+ipcMain.handle('export-stream-finish', async () => {
+  if (!activeExport || !activeExport.proc) throw new Error('No active export session');
+  const { proc, exitPromise } = activeExport;
+  activeExport = null;
+  proc.stdin.end();
+  const filePath = await exitPromise;
+  return filePath;
+});
+
+ipcMain.handle('export-stream-cancel', async () => {
+  if (activeExport && activeExport.proc) {
+    try { activeExport.proc.kill(); } catch (_) {}
+    if (activeExport.filePath && fs.existsSync(activeExport.filePath)) {
+      try { fs.unlinkSync(activeExport.filePath); } catch (_) {}
+    }
+    activeExport = null;
+  }
+  return true;
 });
