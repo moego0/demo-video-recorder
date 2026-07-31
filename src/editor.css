@@ -812,6 +812,72 @@ body {
   word-break: break-all;
 }
 
+.hint {
+  font-size: 11px;
+  color: #71717a;
+  line-height: 1.4;
+  margin-top: 8px;
+}
+
+/* Small inline action button (e.g. click-sound "Test"). */
+.btn-mini {
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid #2a2a3a;
+  background: #1e1e2a;
+  color: #e4e4e7;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s ease;
+  white-space: nowrap;
+}
+.btn-mini:hover {
+  background: #262634;
+  border-color: #3a3a4a;
+}
+.btn-mini:active {
+  transform: translateY(1px);
+}
+
+/* Webcam position presets — mini corner picker. */
+.webcam-pos-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+  gap: 5px;
+  width: 84px;
+}
+.webcam-pos-btn {
+  width: 100%;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid #2a2a3a;
+  background: #1a1a24;
+  cursor: pointer;
+  transition: all 0.12s ease;
+  position: relative;
+}
+/* place the center preset in the middle column of the top row visually */
+.webcam-pos-btn[data-pos="c"] { grid-column: 3; grid-row: 1; }
+.webcam-pos-btn:hover {
+  border-color: #6366f1;
+  background: #22223a;
+}
+.webcam-pos-btn::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: #6366f1;
+}
+.webcam-pos-btn[data-pos="tl"]::after { top: 3px; left: 3px; }
+.webcam-pos-btn[data-pos="tr"]::after { top: 3px; right: 3px; }
+.webcam-pos-btn[data-pos="bl"]::after { bottom: 3px; left: 3px; }
+.webcam-pos-btn[data-pos="br"]::after { bottom: 3px; right: 3px; }
+.webcam-pos-btn[data-pos="c"]::after { top: 50%; left: 50%; transform: translate(-50%, -50%); }
+
 @media (max-width: 1200px) {
   .settings-panel {
     width: 280px;

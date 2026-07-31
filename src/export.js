@@ -262,32 +262,57 @@
       targetW = even(targetW);
       targetH = even(targetH);
 
-      const offCanvas = document.createElement('canvas');
-      offCanvas.width = targetW;
-      offCanvas.height = targetH;
-      const offCtx = offCanvas.getContext('2d', { alpha: false, desynchronized: true });
+      // Two ping-pong offscreen canvases so frame N's toBlob can read one buffer
+      // while frame N+1's drawFrame renders into the other — the 1-deep pipeline
+      // below never overwrites a buffer whose JPEG hasn't been captured yet.
+      const offCanvases = [document.createElement('canvas'), document.createElement('canvas')];
+      const offCtxs = offCanvases.map(function(cv) {
+        cv.width = targetW;
+        cv.height = targetH;
+        return cv.getContext('2d', { alpha: false, desynchronized: true });
+      });
+
+      // The webcam PiP is a second video that must be seeked alongside the
+      // screen video each frame (mapped through the editor's duration-ratio).
+      const webcamVideo = state.webcamVideo || null;
+      const webcamTimeFor = window.webcamTimeFor || function(t) { return t; };
 
       const originalTime = video.currentTime;
       const wasPaused = video.paused;
       cancelled = false;
 
-      function seekTo(srcTime) {
+      // Seek a specific video element to `srcTime`. When it's already there, the
+      // decoded frame is current — resolve synchronously (no wasted rAF), which
+      // matters for held/duplicated output frames when fps > source rate.
+      function seekTo(vid, srcTime) {
         return new Promise(function(resolve) {
+          if (!vid) return resolve();
+          if (Math.abs(vid.currentTime - srcTime) < 0.001) return resolve();
           const done = function() {
-            video.removeEventListener('seeked', done);
+            vid.removeEventListener('seeked', done);
             resolve();
           };
-          if (Math.abs(video.currentTime - srcTime) < 0.001) {
-            requestAnimationFrame(function() { resolve(); });
-            return;
-          }
-          video.addEventListener('seeked', done);
-          try { video.currentTime = srcTime; } catch (_) { done(); }
+          vid.addEventListener('seeked', done);
+          try { vid.currentTime = srcTime; } catch (_) { done(); }
         });
       }
 
       try {
         video.pause();
+
+        // Build the optional audio track (synth clicks and/or mic) BEFORE
+        // starting ffmpeg — it opens all inputs at launch, so the WAV must be
+        // ready. Returns null when both toggles are off (video-only export).
+        let audioBuffer = null;
+        if (format !== 'gif' && typeof window.buildExportAudio === 'function') {
+          setStatus('Preparing audio...');
+          setProgress(0, 'Mixing audio...');
+          try {
+            audioBuffer = await window.buildExportAudio({ fps });
+          } catch (err) {
+            console.warn('Audio build failed; exporting without audio:', err);
+          }
+        }
 
         const startRes = await window.api.startExportStream({
           format,
@@ -296,6 +321,7 @@
           useGpu,
           width: targetW,
           height: targetH,
+          audioBuffer: audioBuffer || undefined,
         });
 
         if (!startRes) {
@@ -311,21 +337,37 @@
 
         const frameCount = Math.max(1, Math.ceil(totalOut * fps));
         const startTime = Date.now();
+        const jpegQuality = quality === 'high' ? 0.92 : 0.85;
 
-        for (let f = 0; f < frameCount; f++) {
-          if (cancelled) break;
+        // Render + encode one frame: seek both videos in parallel, draw into the
+        // ping-pong buffer for this frame, then capture the JPEG and push it.
+        // Returns a promise that resolves once the frame is pushed to ffmpeg.
+        async function renderAndPush(f) {
           const outT = f / fps;
           const map = outputToSource(outT);
-          await seekTo(map.srcTime);
-          if (cancelled) break;
-
-          window.drawFrame(map.srcTime, offCanvas, offCtx, false);
-
-          const blob = await new Promise((r) => offCanvas.toBlob(r, 'image/jpeg', quality === 'high' ? 0.92 : 0.85));
+          const cv = offCanvases[f % 2];
+          const cx = offCtxs[f % 2];
+          await Promise.all([
+            seekTo(video, map.srcTime),
+            webcamVideo ? seekTo(webcamVideo, webcamTimeFor(map.srcTime)) : null,
+          ]);
+          if (cancelled) return;
+          window.drawFrame(map.srcTime, cv, cx, false);
+          const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', jpegQuality));
           if (!blob) throw new Error('Failed to capture canvas frame');
           const arrayBuffer = await blob.arrayBuffer();
-
           await window.api.pushExportFrame(arrayBuffer);
+        }
+
+        // 1-deep pipeline: await the PREVIOUS frame's encode+push while the
+        // current frame seeks/draws. Two buffers ⇒ exactly one frame in flight ⇒
+        // the buffer read by toBlob can't be reused until its capture ran.
+        let prevPush = null;
+        for (let f = 0; f < frameCount; f++) {
+          if (cancelled) break;
+          const thisPush = renderAndPush(f);
+          if (prevPush) await prevPush;
+          prevPush = thisPush;
 
           const pct = ((f + 1) / frameCount) * 100;
           const elapsedSec = (Date.now() - startTime) / 1000;
@@ -335,6 +377,8 @@
 
           setProgress(pct, `Rendering: ${Math.round(pct)}% (${Math.round(renderFps)} FPS, ETA: ${etaSec}s)`);
         }
+        // Drain the last in-flight frame.
+        if (prevPush) await prevPush;
 
         if (cancelled) {
           await window.api.cancelExportStream();
@@ -369,6 +413,8 @@
       function cleanupVideo() {
         try { video.pause(); } catch (_) {}
         try { video.currentTime = originalTime; } catch (_) {}
+        // Leave the webcam paused; the preview tick() re-syncs it on the next frame.
+        if (webcamVideo) { try { webcamVideo.pause(); } catch (_) {} }
         if (!wasPaused) {
           try { video.play().catch(function() {}); } catch (_) {}
         }

@@ -9,7 +9,13 @@ contextBridge.exposeInMainWorld('api', {
   pauseRecording: () => ipcRenderer.invoke('pause-recording'),
   resumeRecording: () => ipcRenderer.invoke('resume-recording'),
   stopRecording: () => ipcRenderer.invoke('stop-recording'),
-  openEditor: (videoPath, cursorPath, clickPath) => ipcRenderer.invoke('open-editor', videoPath, cursorPath, clickPath),
+  // macOS TCC prompt for camera/mic before getUserMedia (no-op elsewhere).
+  requestMediaAccess: (kinds) => ipcRenderer.invoke('request-media-access', kinds),
+  // Persist the webcam/mic MediaRecorder blob; returns { mediaVideoPath, mediaWebmPath }.
+  // hasVideo tells main whether to transcode a seekable PiP MP4.
+  saveWebcamMedia: (arrayBuffer, hasVideo) => ipcRenderer.invoke('save-webcam-media', arrayBuffer, hasVideo),
+  openEditor: (videoPath, cursorPath, clickPath, mediaVideoPath, mediaWebmPath) =>
+    ipcRenderer.invoke('open-editor', videoPath, cursorPath, clickPath, mediaVideoPath, mediaWebmPath),
   exportVideo: (buffer, format, options) => ipcRenderer.invoke('export-video', buffer, format, options),
   exportGif: (buffer, options) => ipcRenderer.invoke('export-gif', buffer, options),
   getGpuEncoder: () => ipcRenderer.invoke('get-gpu-encoder'),

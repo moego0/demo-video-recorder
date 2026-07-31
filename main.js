@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, desktopCapturer, screen, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, screen, dialog, session, systemPreferences } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -430,6 +430,16 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  // Grant camera/mic to the renderer's getUserMedia (webcam PiP + optional mic
+  // narration). Scoped to 'media' only — every other permission is denied.
+  // Registered before createWindow() so it's live before the recorder loads.
+  // setPermissionRequestHandler drives getUserMedia; setPermissionCheckHandler
+  // backs navigator.permissions.query and Chromium's internal checks.
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => {
+    callback(permission === 'media');
+  });
+  session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media');
+
   createWindow();
 
   app.on('activate', () => {
@@ -592,7 +602,60 @@ ipcMain.handle('stop-recording', async () => {
   }
 });
 
-ipcMain.handle('open-editor', async (event, videoPath, cursorPath, clickPath) => {
+// macOS: trigger the TCC camera/mic prompts before the renderer calls
+// getUserMedia (the Electron permission handler alone won't). No-op elsewhere,
+// where the OS prompt is driven by getUserMedia itself. Returns true if access
+// is granted (or not required on this platform).
+ipcMain.handle('request-media-access', async (event, kinds) => {
+  if (process.platform !== 'darwin') return true;
+  let ok = true;
+  for (const kind of kinds || []) {
+    // kind is 'camera' | 'microphone'
+    try {
+      const status = systemPreferences.getMediaAccessStatus(kind);
+      if (status !== 'granted') {
+        const granted = await systemPreferences.askForMediaAccess(kind);
+        ok = ok && granted;
+      }
+    } catch (_) { /* older macOS / unknown kind — let getUserMedia decide */ }
+  }
+  return ok;
+});
+
+// Persist the webcam/mic MediaRecorder blob and prepare it for the editor.
+// The raw MediaRecorder .webm (VP8/VP9 + Opus) has sparse keyframes and reports
+// duration=Infinity until scanned, so per-frame seeking in the editor/export is
+// unreliable. We transcode to a small-GOP H.264 MP4 (keyframe every 15 frames,
+// +faststart) which seeks cleanly, and KEEP the .webm because its Opus audio
+// track feeds the export audio mix (decodeAudioData). Returns both paths; the
+// mp4 is null if ffmpeg is unavailable (editor falls back to the webm).
+ipcMain.handle('save-webcam-media', async (event, arrayBuffer, hasVideo) => {
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const recordingsDir = path.join(__dirname, 'recordings');
+  fs.mkdirSync(recordingsDir, { recursive: true });
+  const webmPath = path.join(recordingsDir, `media-${timestamp}.webm`);
+  fs.writeFileSync(webmPath, Buffer.from(arrayBuffer));
+
+  // Only transcode a seekable PiP MP4 when the recording actually has a video
+  // track (mic-only recordings would just fail the transcode).
+  let mp4Path = null;
+  if (ffmpegPath && hasVideo) {
+    const candidate = path.join(recordingsDir, `media-${timestamp}.mp4`);
+    try {
+      await runFfmpeg([
+        '-y', '-i', webmPath,
+        '-c:v', 'libx264', '-preset', 'veryfast', '-g', '15', '-pix_fmt', 'yuv420p',
+        '-an', '-movflags', '+faststart', candidate,
+      ]);
+      mp4Path = candidate;
+    } catch (err) {
+      console.warn('Webcam transcode failed; editor will use the webm directly:', err.message);
+    }
+  }
+  return { mediaVideoPath: mp4Path || (hasVideo ? webmPath : ''), mediaWebmPath: webmPath };
+});
+
+ipcMain.handle('open-editor', async (event, videoPath, cursorPath, clickPath, mediaVideoPath, mediaWebmPath) => {
   const editorPath = path.join(__dirname, 'src', 'editor.html');
   if (!fs.existsSync(editorPath)) {
     console.warn('Editor not found at', editorPath);
@@ -609,7 +672,13 @@ ipcMain.handle('open-editor', async (event, videoPath, cursorPath, clickPath) =>
     },
   });
   editorWindow.loadFile(editorPath, {
-    query: { video: videoPath, cursor: cursorPath, clicks: clickPath || '' },
+    query: {
+      video: videoPath,
+      cursor: cursorPath,
+      clicks: clickPath || '',
+      media: mediaVideoPath || '',
+      mediaAudio: mediaWebmPath || '',
+    },
   });
   return true;
 });
@@ -729,7 +798,20 @@ ipcMain.handle('export-stream-start', async (event, options) => {
   });
   if (canceled || !filePath) return null;
 
+  // Optional audio track (synthesized clicks and/or mic), rendered to a 16-bit
+  // PCM WAV in the renderer and passed here as an ArrayBuffer. GIF has no audio,
+  // so it's ignored there. The WAV must exist on disk BEFORE spawn because
+  // ffmpeg opens all inputs at launch — write it first, track it on
+  // activeExport, and unlink it in finish/cancel.
+  let audioPath = null;
+  if (format !== 'gif' && options.audioBuffer && options.audioBuffer.byteLength) {
+    audioPath = path.join(os.tmpdir(), 'mouse-studio-audio-' + Date.now() + '.wav');
+    fs.writeFileSync(audioPath, Buffer.from(options.audioBuffer));
+  }
+
   const args = ['-y', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-framerate', String(fps), '-i', '-'];
+  // Audio is input 1 (the JPEG pipe above is input 0).
+  if (audioPath) args.push('-i', audioPath);
 
   let hwEncoder = null;
   if (format === 'mp4') {
@@ -754,6 +836,14 @@ ipcMain.handle('export-stream-start', async (event, options) => {
     args.push('-vf', `fps=${fps},scale=${w}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse`, '-f', 'gif');
   }
 
+  // Map + encode the optional audio track. -map 0:v keeps the piped frames as
+  // video; -map 1:a takes the WAV as audio; -shortest trims the sub-frame video
+  // overhang (frameCount = ceil(totalOut*fps) is marginally longer than the
+  // audio, which is exactly totalOut).
+  if (audioPath) {
+    args.push('-map', '0:v', '-map', '1:a', '-c:a', 'aac', '-b:a', '192k', '-shortest');
+  }
+
   args.push(filePath);
 
   const proc = spawn(ffmpegPath, args, { stdio: ['pipe', 'ignore', 'pipe'] });
@@ -768,9 +858,16 @@ ipcMain.handle('export-stream-start', async (event, options) => {
     });
   });
 
-  activeExport = { proc, filePath, exitPromise };
+  activeExport = { proc, filePath, exitPromise, audioPath };
   return { filePath, hwEncoder: hwEncoder || 'CPU (libx264)' };
 });
+
+// Remove the temp audio WAV for the current/just-finished export, if any.
+function cleanupExportAudio() {
+  if (activeExport && activeExport.audioPath && fs.existsSync(activeExport.audioPath)) {
+    try { fs.unlinkSync(activeExport.audioPath); } catch (_) {}
+  }
+}
 
 ipcMain.handle('export-stream-frame', async (event, arrayBuffer) => {
   if (!activeExport || !activeExport.proc) throw new Error('No active export session');
@@ -785,10 +882,14 @@ ipcMain.handle('export-stream-frame', async (event, arrayBuffer) => {
 ipcMain.handle('export-stream-finish', async () => {
   if (!activeExport || !activeExport.proc) throw new Error('No active export session');
   const { proc, exitPromise } = activeExport;
-  activeExport = null;
   proc.stdin.end();
-  const filePath = await exitPromise;
-  return filePath;
+  try {
+    const filePath = await exitPromise;
+    return filePath;
+  } finally {
+    cleanupExportAudio();
+    activeExport = null;
+  }
 });
 
 ipcMain.handle('export-stream-cancel', async () => {
@@ -797,6 +898,7 @@ ipcMain.handle('export-stream-cancel', async () => {
     if (activeExport.filePath && fs.existsSync(activeExport.filePath)) {
       try { fs.unlinkSync(activeExport.filePath); } catch (_) {}
     }
+    cleanupExportAudio();
     activeExport = null;
   }
   return true;

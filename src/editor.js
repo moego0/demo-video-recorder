@@ -11,6 +11,11 @@ const params = new URLSearchParams(location.search);
 const videoPath = params.get('video') || '';
 const cursorPath = params.get('cursor') || '';
 const clickPath = params.get('clicks') || '';
+// Webcam PiP: `media` is the seekable MP4 (compositor + export), `mediaAudio`
+// is the original webm whose Opus track feeds the export audio mix. Either may
+// be empty when no webcam/mic was recorded.
+const mediaPath = params.get('media') || '';
+const mediaAudioPath = params.get('mediaAudio') || '';
 
 function toFileURL(p) {
   if (!p) return '';
@@ -76,6 +81,27 @@ const editorState = {
   // click animation
   clickStyle: 'orb',
   clickForce: 'moderate',
+  // click SOUND (independent of the visual animation above) + microphone —
+  // both optional, consumed by the export audio mix (src/audio.js).
+  clickSoundEnabled: false,
+  clickSoundStyle: 'soft',
+  clickSoundVolume: 0.7,
+  micEnabled: false,
+  micVolume: 1,
+  // webcam picture-in-picture overlay
+  webcamVideo: null,        // second <video> (seekable MP4), null if none
+  webcamDuration: 0,        // its resolved duration (for the rescale ratio)
+  webcamAudioPath: '',      // path to the original webm (Opus) for the mic mix
+  webcam: {
+    enabled: false,
+    shape: 'circle',        // 'circle' | 'rounded'
+    size: 22,               // bubble height as % of canvas height
+    // Normalized CENTER of the bubble in canvas space (0..1). Free-draggable in
+    // the preview; the corner buttons are just presets that set these.
+    x: 0.84,
+    y: 0.84,
+    mirror: true,
+  },
   // segment timeline — each: { srcStart, srcEnd, speed }
   segments: [],
   // smoothing state (advanced each preview frame)
@@ -92,6 +118,34 @@ video.muted = true;
 video.playsInline = true;
 video.preload = 'auto';
 video.src = toFileURL(videoPath);
+
+// Webcam PiP source (optional). Muted here — its audio is remixed from the
+// original webm at export time (see src/audio.js), not played through here.
+editorState.webcamAudioPath = mediaAudioPath;
+if (mediaPath) {
+  const wv = document.createElement('video');
+  wv.muted = true;
+  wv.playsInline = true;
+  wv.preload = 'auto';
+  wv.src = toFileURL(mediaPath);
+  editorState.webcamVideo = wv;
+  editorState.webcam.enabled = true; // default-on when a webcam was recorded
+  wv.addEventListener('loadedmetadata', () => {
+    editorState.webcamDuration = (isFinite(wv.duration) && wv.duration > 0) ? wv.duration : 0;
+  });
+}
+
+// Map a screen-source time (sec) to the webcam video's time. The two capture
+// pipelines have independent clocks; both drop paused time, so a single
+// duration-ratio rescale first-order-corrects the start offset and slow drift.
+// Falls back to identity until both durations are known.
+function webcamTimeFor(srcT) {
+  const wd = editorState.webcamDuration;
+  const sd = editorState.duration;
+  if (!wd || !sd) return srcT;
+  return clamp(srcT * (wd / sd), 0, wd);
+}
+window.webcamTimeFor = webcamTimeFor;
 
 // ---------------------------------------------------------------------------
 // DOM references
@@ -135,6 +189,25 @@ const cursorSmoothToggle = document.getElementById('cursor-smooth');
 const cursorShadowToggle = document.getElementById('cursor-shadow');
 const clickStyleSel = document.getElementById('click-style');
 const clickForceSel = document.getElementById('click-force');
+
+// audio (click sounds + mic)
+const clickSoundEnabledToggle = document.getElementById('click-sound-enabled');
+const clickSoundStyleSel = document.getElementById('click-sound-style');
+const clickSoundVolumeSlider = document.getElementById('click-sound-volume');
+const clickSoundVolumeValue = document.getElementById('click-sound-volume-value');
+const micEnabledToggle = document.getElementById('mic-enabled');
+const micVolumeSlider = document.getElementById('mic-volume');
+const micVolumeValue = document.getElementById('mic-volume-value');
+const micHint = document.getElementById('mic-hint');
+
+// webcam PiP controls
+const webcamSection = document.getElementById('webcam-section');
+const webcamEnabledToggle = document.getElementById('webcam-enabled');
+const webcamShapeSel = document.getElementById('webcam-shape');
+const webcamPosBtns = document.querySelectorAll('.webcam-pos-btn');
+const webcamSizeSlider = document.getElementById('webcam-size');
+const webcamSizeValue = document.getElementById('webcam-size-value');
+const webcamMirrorToggle = document.getElementById('webcam-mirror');
 
 const btnPlay = document.getElementById('btn-play');
 const btnPause = document.getElementById('btn-pause');
@@ -194,6 +267,22 @@ function segOutStart(index) {
   let acc = 0;
   for (let i = 0; i < index; i++) acc += segOutDur(editorState.segments[i]);
   return acc;
+}
+
+// Map a SOURCE time (sec) to every OUTPUT time it appears at — the inverse of
+// outputToSource. A source instant can map to zero outputs (trimmed away) or
+// several (a segment duplicated/reordered). Used to place click sounds on the
+// output timeline. Returns an array of output-time seconds.
+function sourceToOutputs(srcT) {
+  const segs = editorState.segments;
+  const out = [];
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (srcT >= s.srcStart - 1e-6 && srcT <= s.srcEnd + 1e-6) {
+      out.push(segOutStart(i) + (srcT - s.srcStart) / (s.speed || 1));
+    }
+  }
+  return out;
 }
 
 // Current output-timeline time based on the video's source position.
@@ -534,8 +623,80 @@ function drawFrame(t, target, tctx, advance) {
   }
 
   tctx.restore();
+
+  // Webcam picture-in-picture — drawn LAST (outside the card clip) so the
+  // bubble floats above the composition, cursor, and click effects.
+  drawWebcamBubble(tctx, w, h);
 }
 window.drawFrame = drawFrame;
+
+// Compute the webcam bubble's pixel rect + corner radius for a target of size
+// w×h, from the normalized center (webcam.x/y) and size. Shared by the drawing
+// code and the drag hit-test so they always agree. Returns null if no webcam.
+function webcamRect(w, h) {
+  const st = editorState;
+  const wv = st.webcamVideo;
+  if (!wv || !wv.videoWidth) return null;
+  const res = w / 1920;
+  const bh = clamp(st.webcam.size, 8, 60) / 100 * h;          // height as % of canvas height
+  const bw = st.webcam.shape === 'circle' ? bh : bh * (4 / 3); // circle = square; rounded = 4:3
+  // Clamp the center so the bubble stays fully on-canvas.
+  const cx = clamp(st.webcam.x, (bw / 2) / w, 1 - (bw / 2) / w) * w;
+  const cy = clamp(st.webcam.y, (bh / 2) / h, 1 - (bh / 2) / h) * h;
+  const bx = cx - bw / 2, by = cy - bh / 2;
+  const radius = st.webcam.shape === 'circle' ? Math.min(bw, bh) / 2 : 18 * res;
+  return { bx, by, bw, bh, radius, res };
+}
+
+// Draw the webcam as a circular / rounded-rect bubble at its free position.
+// Cover-fits the webcam frame into the bubble, optionally mirrored, with a
+// soft ring + shadow matching the card aesthetic.
+function drawWebcamBubble(c, w, h) {
+  const st = editorState;
+  const wv = st.webcamVideo;
+  if (!st.webcam.enabled || !wv || !wv.videoWidth) return;
+  const rect = webcamRect(w, h);
+  if (!rect) return;
+  const { bx, by, bw, bh, radius, res } = rect;
+
+  // cover-fit source into the bubble rect
+  const vAspect = wv.videoWidth / wv.videoHeight;
+  const bAspect = bw / bh;
+  let sw, sh, sx, sy;
+  if (vAspect > bAspect) { sh = wv.videoHeight; sw = sh * bAspect; sx = (wv.videoWidth - sw) / 2; sy = 0; }
+  else { sw = wv.videoWidth; sh = sw / bAspect; sx = 0; sy = (wv.videoHeight - sh) / 2; }
+
+  c.save();
+  // drop shadow behind the bubble
+  c.shadowColor = 'rgba(0,0,0,0.45)';
+  c.shadowBlur = 24 * res;
+  c.shadowOffsetY = 10 * res;
+  drawRoundedPath(c, bx, by, bw, bh, radius);
+  c.fillStyle = '#000';
+  c.fill();
+  c.restore();
+
+  c.save();
+  drawRoundedPath(c, bx, by, bw, bh, radius);
+  c.clip();
+  if (st.webcam.mirror) {
+    c.translate(bx + bw, by);
+    c.scale(-1, 1);
+    c.drawImage(wv, sx, sy, sw, sh, 0, 0, bw, bh);
+  } else {
+    c.drawImage(wv, sx, sy, sw, sh, bx, by, bw, bh);
+  }
+  c.restore();
+
+  // subtle ring
+  c.save();
+  drawRoundedPath(c, bx, by, bw, bh, radius);
+  c.lineWidth = Math.max(1.5, 3 * res);
+  c.strokeStyle = 'rgba(255,255,255,0.85)';
+  c.stroke();
+  c.restore();
+}
+window.webcamRect = webcamRect;
 
 // ---------------------------------------------------------------------------
 // Canvas sizing
@@ -618,21 +779,78 @@ previewStage.addEventListener('wheel', (e) => {
   setViewScale(view.scale * factor, e.clientX, e.clientY);
 }, { passive: false });
 
-// Drag to pan when zoomed in.
+// Map a client (mouse) point to canvas PIXEL coordinates. getBoundingClientRect
+// already reflects the CSS transform (view zoom/pan), so a straight ratio from
+// the displayed rect to the intrinsic canvas size is correct at any zoom.
+function clientToCanvas(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const x = (clientX - rect.left) / rect.width * canvas.width;
+  const y = (clientY - rect.top) / rect.height * canvas.height;
+  return { x, y };
+}
+
+// True if a canvas-space point is inside the webcam bubble (for drag hit-test).
+function pointInWebcam(px, py) {
+  const st = editorState;
+  if (!st.webcam.enabled || !st.webcamVideo) return false;
+  const r = webcamRect(canvas.width, canvas.height);
+  if (!r) return false;
+  if (st.webcam.shape === 'circle') {
+    const cx = r.bx + r.bw / 2, cy = r.by + r.bh / 2;
+    return Math.hypot(px - cx, py - cy) <= r.bw / 2;
+  }
+  return px >= r.bx && px <= r.bx + r.bw && py >= r.by && py <= r.by + r.bh;
+}
+
+// Drag to move the webcam bubble (takes priority over pan), else pan when zoomed.
 let panning = null;
+let webcamDrag = null;
 previewStage.addEventListener('pointerdown', (e) => {
+  const p = clientToCanvas(e.clientX, e.clientY);
+  if (pointInWebcam(p.x, p.y)) {
+    // Grab the bubble; remember the grab offset from its center so it doesn't jump.
+    const r = webcamRect(canvas.width, canvas.height);
+    webcamDrag = {
+      dx: p.x - (r.bx + r.bw / 2),
+      dy: p.y - (r.by + r.bh / 2),
+    };
+    canvas.style.cursor = 'grabbing';
+    previewStage.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    return;
+  }
   if (view.scale <= 1) return;
   panning = { sx: e.clientX, sy: e.clientY, ox: view.x, oy: view.y };
   canvas.style.cursor = 'grabbing';
   previewStage.setPointerCapture(e.pointerId);
 });
 previewStage.addEventListener('pointermove', (e) => {
-  if (!panning) return;
-  view.x = panning.ox + (e.clientX - panning.sx);
-  view.y = panning.oy + (e.clientY - panning.sy);
-  applyViewZoom();
+  if (webcamDrag) {
+    const p = clientToCanvas(e.clientX, e.clientY);
+    editorState.webcam.x = clamp((p.x - webcamDrag.dx) / canvas.width, 0, 1);
+    editorState.webcam.y = clamp((p.y - webcamDrag.dy) / canvas.height, 0, 1);
+    return;
+  }
+  if (panning) {
+    view.x = panning.ox + (e.clientX - panning.sx);
+    view.y = panning.oy + (e.clientY - panning.sy);
+    applyViewZoom();
+    return;
+  }
+  // Hover feedback: show a move cursor over the bubble.
+  if (view.scale <= 1) {
+    const p = clientToCanvas(e.clientX, e.clientY);
+    canvas.style.cursor = pointInWebcam(p.x, p.y) ? 'grab' : 'default';
+  }
 });
 previewStage.addEventListener('pointerup', (e) => {
+  if (webcamDrag) {
+    webcamDrag = null;
+    const p = clientToCanvas(e.clientX, e.clientY);
+    canvas.style.cursor = pointInWebcam(p.x, p.y) ? 'grab' : 'default';
+    try { previewStage.releasePointerCapture(e.pointerId); } catch (_) {}
+    return;
+  }
   if (!panning) return;
   panning = null;
   canvas.style.cursor = view.scale > 1 ? 'grab' : 'default';
@@ -725,6 +943,8 @@ function tick() {
       }
     }
 
+    if (playState.playing) playLiveClicks(seg);
+    syncWebcamPreview();
     drawFrame(video.currentTime, canvas, ctx, playState.playing);
     const outT = currentOutputTime();
     timeCurrent.textContent = fmt(outT);
@@ -736,10 +956,76 @@ function tick() {
 }
 requestAnimationFrame(tick);
 
+// Keep the webcam bubble aligned with the screen video during preview WITHOUT
+// hard-seeking every frame — seeking a compressed MP4 mid-playback stalls the
+// decoder, which is what made the bubble freeze after a few frames. Instead:
+//   • playing → let the webcam PLAY, and only nudge its playbackRate to gently
+//     pull its clock toward the target (a soft phase-lock). Hard-seek ONLY on a
+//     real discontinuity (segment jump, scrub, or a large gap it can't close).
+//   • paused → snap to the exact mapped time (a single seek is fine when idle).
+let _webcamSyncedSeg = -1;
+function syncWebcamPreview() {
+  const wv = editorState.webcamVideo;
+  if (!wv || !editorState.webcam.enabled || !wv.duration || !wv.videoWidth) return;
+  const target = clamp(webcamTimeFor(video.currentTime), 0, wv.duration);
+  const seg = editorState.segments[playState.segIndex];
+  const segSpeed = (seg && seg.speed) || 1;
+  // Screen source advances at segSpeed; webcam time advances at segSpeed*ratio
+  // (the duration rescale), so that's the base rate the webcam must run at.
+  const ratio = (editorState.webcamDuration && editorState.duration)
+    ? editorState.webcamDuration / editorState.duration : 1;
+  const baseRate = segSpeed * ratio;
+
+  if (playState.playing) {
+    // Hard-seek only when the segment changed (a genuine jump) or drift is too
+    // large for playbackRate to absorb in a reasonable time.
+    const drift = wv.currentTime - target; // + = webcam ahead
+    if (playState.segIndex !== _webcamSyncedSeg || Math.abs(drift) > 0.6) {
+      try { wv.currentTime = target; } catch (_) {}
+      _webcamSyncedSeg = playState.segIndex;
+    }
+    if (wv.paused) wv.play().catch(() => {});
+    // Soft correction: run slightly slower/faster to erase small drift smoothly.
+    const correction = clamp(-drift * 0.5, -0.25, 0.25);
+    wv.playbackRate = clamp(baseRate + correction, 0.25, 4);
+  } else {
+    _webcamSyncedSeg = -1; // force a re-lock when playback resumes
+    if (!wv.paused) wv.pause();
+    if (Math.abs(wv.currentTime - target) > 0.03) {
+      try { wv.currentTime = target; } catch (_) {}
+    }
+  }
+}
+
+// Fire the click SOUND live as the playhead crosses each click during preview,
+// so the user can hear what the export will contain without rendering it. We
+// track the last source time seen per tick and play any click whose source
+// time falls in the (prev, now] window of the CURRENT segment (so trimmed-away
+// clicks stay silent, matching the export). Only active while playing.
+let _lastClickScanT = -1;
+function playLiveClicks(seg) {
+  if (!editorState.clickSoundEnabled || !window.playClickSound) { _lastClickScanT = -1; return; }
+  const clicks = editorState.clickTrack;
+  if (!seg || !clicks || !clicks.length) return;
+  const now = video.currentTime;
+  const prev = _lastClickScanT;
+  _lastClickScanT = now;
+  // Reset on discontinuities (segment jump / scrub / rewind) — don't machine-gun.
+  if (prev < 0 || now < prev || now - prev > 0.5) return;
+  for (const clk of clicks) {
+    const ct = (clk.t || 0) / 1000;
+    if (ct > prev && ct <= now && ct >= seg.srcStart && ct <= seg.srcEnd) {
+      window.playClickSound();
+      break; // one blip per frame is plenty; avoids stacking on dense clicks
+    }
+  }
+}
+
 function setPlaying(p) {
   playState.playing = p;
   btnPlay.classList.toggle('hidden', p);
   btnPause.classList.toggle('hidden', !p);
+  if (!p) _lastClickScanT = -1; // re-arm click scan on next play
 }
 function startPlayback() {
   const segs = editorState.segments;
@@ -1163,5 +1449,72 @@ editorState.cursorShadow = cursorShadowToggle.checked;
 editorState.clickStyle = clickStyleSel.value;
 editorState.clickForce = clickForceSel.value;
 
-// Expose timeline helpers for the exporter.
-window.timeline = { totalOut, outputToSource, segOutDur, segOutStart };
+// audio controls (click sounds + mic) — both optional and independent.
+function pct(v) { return Math.round(v * 100) + '%'; }
+clickSoundEnabledToggle.addEventListener('change', () => { editorState.clickSoundEnabled = clickSoundEnabledToggle.checked; });
+clickSoundStyleSel.addEventListener('change', () => { editorState.clickSoundStyle = clickSoundStyleSel.value; });
+clickSoundVolumeSlider.addEventListener('input', () => {
+  editorState.clickSoundVolume = parseFloat(clickSoundVolumeSlider.value);
+  clickSoundVolumeValue.textContent = pct(editorState.clickSoundVolume);
+});
+// Preview the click sound when the style changes or the Test button is clicked.
+clickSoundStyleSel.addEventListener('change', () => {
+  if (window.playClickSound) window.playClickSound(editorState.clickSoundStyle, editorState.clickSoundVolume);
+});
+const clickSoundTestBtn = document.getElementById('click-sound-test');
+if (clickSoundTestBtn) {
+  clickSoundTestBtn.addEventListener('click', () => {
+    if (window.playClickSound) window.playClickSound(editorState.clickSoundStyle, editorState.clickSoundVolume);
+  });
+}
+micEnabledToggle.addEventListener('change', () => { editorState.micEnabled = micEnabledToggle.checked; });
+micVolumeSlider.addEventListener('input', () => {
+  editorState.micVolume = parseFloat(micVolumeSlider.value);
+  micVolumeValue.textContent = pct(editorState.micVolume);
+});
+editorState.clickSoundEnabled = clickSoundEnabledToggle.checked;
+editorState.clickSoundStyle = clickSoundStyleSel.value;
+editorState.clickSoundVolume = parseFloat(clickSoundVolumeSlider.value);
+editorState.micEnabled = micEnabledToggle.checked;
+editorState.micVolume = parseFloat(micVolumeSlider.value);
+clickSoundVolumeValue.textContent = pct(editorState.clickSoundVolume);
+micVolumeValue.textContent = pct(editorState.micVolume);
+
+// The mic toggle is only meaningful when a mic/webcam recording exists.
+if (!mediaAudioPath) {
+  micEnabledToggle.disabled = true;
+  micVolumeSlider.disabled = true;
+  micHint.textContent = 'No microphone was recorded.';
+} else {
+  micHint.textContent = 'Narration from the recording.';
+}
+
+// webcam PiP controls — only shown when a webcam recording exists.
+if (editorState.webcamVideo) {
+  webcamSection.hidden = false;
+  webcamEnabledToggle.addEventListener('change', () => { editorState.webcam.enabled = webcamEnabledToggle.checked; });
+  webcamShapeSel.addEventListener('change', () => { editorState.webcam.shape = webcamShapeSel.value; });
+  // Corner presets set the free-drag center to a nudged-in corner (0.16 / 0.84).
+  const CORNER_XY = { tl: [0.16, 0.16], tr: [0.84, 0.16], bl: [0.16, 0.84], br: [0.84, 0.84], c: [0.5, 0.5] };
+  webcamPosBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const xy = CORNER_XY[btn.dataset.pos] || CORNER_XY.br;
+      editorState.webcam.x = xy[0];
+      editorState.webcam.y = xy[1];
+    });
+  });
+  webcamSizeSlider.addEventListener('input', () => {
+    editorState.webcam.size = parseInt(webcamSizeSlider.value, 10);
+    webcamSizeValue.textContent = editorState.webcam.size + '%';
+  });
+  webcamMirrorToggle.addEventListener('change', () => { editorState.webcam.mirror = webcamMirrorToggle.checked; });
+  // sync initial control state with editorState defaults
+  webcamEnabledToggle.checked = editorState.webcam.enabled;
+  webcamShapeSel.value = editorState.webcam.shape;
+  webcamSizeSlider.value = editorState.webcam.size;
+  webcamSizeValue.textContent = editorState.webcam.size + '%';
+  webcamMirrorToggle.checked = editorState.webcam.mirror;
+}
+
+// Expose timeline helpers for the exporter + audio builder.
+window.timeline = { totalOut, outputToSource, sourceToOutputs, segOutDur, segOutStart };

@@ -54,7 +54,9 @@ label {
   margin: 0;
 }
 
-#source-select {
+#source-select,
+#webcam-select,
+#mic-select {
   width: 100%;
   padding: 12px 16px;
   background: #161628;
@@ -66,17 +68,23 @@ label {
   transition: border-color 0.2s, box-shadow 0.2s;
 }
 
-#source-select:hover:not(:disabled) {
+#source-select:hover:not(:disabled),
+#webcam-select:hover:not(:disabled),
+#mic-select:hover:not(:disabled) {
   border-color: #4a4a6a;
 }
 
-#source-select:focus {
+#source-select:focus,
+#webcam-select:focus,
+#mic-select:focus {
   outline: none;
   border-color: #6366f1;
   box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.2);
 }
 
-#source-select:disabled {
+#source-select:disabled,
+#webcam-select:disabled,
+#mic-select:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }

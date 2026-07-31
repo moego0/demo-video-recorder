@@ -173,6 +173,74 @@
             </select>
           </div>
         </section>
+
+        <section class="panel-section">
+          <h3>Audio</h3>
+          <label class="toggle-row">
+            <input type="checkbox" id="click-sound-enabled" class="toggle">
+            <span class="toggle-label">Click sounds</span>
+          </label>
+          <div class="field-row">
+            <label class="slider-label">Sound</label>
+            <select id="click-sound-style" class="select">
+              <option value="soft" selected>Soft</option>
+              <option value="mechanical">Mechanical</option>
+              <option value="tactile">Tactile</option>
+              <option value="pop">Pop</option>
+            </select>
+            <button type="button" id="click-sound-test" class="btn-mini" title="Preview sound">Test</button>
+          </div>
+          <div class="slider-row">
+            <label class="slider-label">Click volume</label>
+            <input type="range" id="click-sound-volume" class="slider" min="0" max="1" step="0.05" value="0.7">
+            <span id="click-sound-volume-value" class="slider-value">70%</span>
+          </div>
+          <label class="toggle-row">
+            <input type="checkbox" id="mic-enabled" class="toggle">
+            <span class="toggle-label">Microphone narration</span>
+          </label>
+          <div class="slider-row">
+            <label class="slider-label">Mic volume</label>
+            <input type="range" id="mic-volume" class="slider" min="0" max="2" step="0.05" value="1">
+            <span id="mic-volume-value" class="slider-value">100%</span>
+          </div>
+          <p id="mic-hint" class="file-name"></p>
+        </section>
+
+        <section class="panel-section" id="webcam-section" hidden>
+          <h3>Webcam</h3>
+          <label class="toggle-row">
+            <input type="checkbox" id="webcam-enabled" class="toggle" checked>
+            <span class="toggle-label">Show webcam</span>
+          </label>
+          <div class="field-row">
+            <label class="slider-label">Shape</label>
+            <select id="webcam-shape" class="select">
+              <option value="circle" selected>Circle</option>
+              <option value="rounded">Rounded</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label class="slider-label">Position</label>
+            <div class="webcam-pos-grid" role="group" aria-label="Webcam position presets">
+              <button type="button" class="webcam-pos-btn" data-pos="tl" title="Top left" aria-label="Top left"></button>
+              <button type="button" class="webcam-pos-btn" data-pos="tr" title="Top right" aria-label="Top right"></button>
+              <button type="button" class="webcam-pos-btn" data-pos="c" title="Center" aria-label="Center"></button>
+              <button type="button" class="webcam-pos-btn" data-pos="bl" title="Bottom left" aria-label="Bottom left"></button>
+              <button type="button" class="webcam-pos-btn" data-pos="br" title="Bottom right" aria-label="Bottom right"></button>
+            </div>
+          </div>
+          <p class="hint">Tip: drag the webcam bubble in the preview to place it anywhere.</p>
+          <div class="slider-row">
+            <label class="slider-label">Size</label>
+            <input type="range" id="webcam-size" class="slider" min="10" max="45" step="1" value="22">
+            <span id="webcam-size-value" class="slider-value">22%</span>
+          </div>
+          <label class="toggle-row">
+            <input type="checkbox" id="webcam-mirror" class="toggle" checked>
+            <span class="toggle-label">Mirror</span>
+          </label>
+        </section>
       </aside>
     </main>
 
@@ -218,6 +286,7 @@
   </div>
 
   <script src="editor.js"></script>
+  <script src="audio.js"></script>
   <script src="export.js"></script>
 </body>
 </html>
