@@ -302,16 +302,28 @@
 
         // Build the optional audio track (synth clicks and/or mic) BEFORE
         // starting ffmpeg — it opens all inputs at launch, so the WAV must be
-        // ready. Returns null when both toggles are off (video-only export).
+        // ready. Returns { buffer, warnings }; buffer is null when both toggles
+        // are off (video-only export). Any warnings (e.g. mic decode failed) are
+        // surfaced so the user isn't left wondering why narration is missing.
         let audioBuffer = null;
+        let audioWarnings = [];
         if (format !== 'gif' && typeof window.buildExportAudio === 'function') {
           setStatus('Preparing audio...');
           setProgress(0, 'Mixing audio...');
           try {
-            audioBuffer = await window.buildExportAudio({ fps });
+            const built = await window.buildExportAudio({ fps });
+            // Back-compat: tolerate an old-style bare-ArrayBuffer return.
+            if (built && built.buffer !== undefined) {
+              audioBuffer = built.buffer;
+              audioWarnings = built.warnings || [];
+            } else {
+              audioBuffer = built || null;
+            }
           } catch (err) {
             console.warn('Audio build failed; exporting without audio:', err);
+            audioWarnings = ['Audio could not be built: ' + (err && err.message || 'unknown')];
           }
+          if (audioWarnings.length) setStatus(audioWarnings.join(' '), true);
         }
 
         const startRes = await window.api.startExportStream({

@@ -48,44 +48,63 @@
     src.start(at);
   }
 
-  // Main entry — builds the mixed track or returns null when there's nothing to do.
+  // Main entry — builds the mixed track. Returns { buffer, warnings } where
+  // buffer is a 16-bit PCM WAV ArrayBuffer (or null when there's nothing to
+  // mix), and warnings is a list of human-readable problems (e.g. mic decode
+  // failed) so the export UI can tell the user instead of failing silently.
   async function buildExportAudio() {
     const st = window.editorState;
     const tl = window.timeline;
-    if (!st || !tl) return null;
+    if (!st || !tl) return { buffer: null, warnings: [] };
 
     const totalOut = tl.totalOut ? tl.totalOut() : 0;
-    if (!(totalOut > 0)) return null;
+    if (!(totalOut > 0)) return { buffer: null, warnings: [] };
 
     const wantClicks = !!st.clickSoundEnabled && (st.clickTrack || []).length > 0;
     const wantMic = !!st.micEnabled && !!st.webcamAudioPath;
-    if (!wantClicks && !wantMic) return null;
+    if (!wantClicks && !wantMic) return { buffer: null, warnings: [] };
 
     const length = Math.ceil(totalOut * SAMPLE_RATE);
     const ctx = new OfflineAudioContext(2, length, SAMPLE_RATE);
 
+    const warnings = [];
+    let scheduledAnything = false;
+
     if (wantMic) {
       try {
-        await scheduleMic(ctx, st, tl);
+        const n = await scheduleMic(ctx, st, tl);
+        if (n > 0) scheduledAnything = true;
+        else warnings.push('Microphone track was empty — narration not added.');
       } catch (err) {
-        console.warn('Mic audio unavailable, continuing without it:', err && err.message);
+        warnings.push('Microphone could not be decoded (' + (err && err.message || 'unknown') + ') — exported without narration.');
       }
     }
     if (wantClicks) {
-      await scheduleClicks(ctx, st, tl);
+      try {
+        await scheduleClicks(ctx, st, tl);
+        scheduledAnything = true;
+      } catch (err) {
+        warnings.push('Click sounds failed: ' + (err && err.message || 'unknown'));
+      }
     }
 
+    if (!scheduledAnything) return { buffer: null, warnings };
+
     const rendered = await ctx.startRendering();
-    return encodeWav(rendered);
+    return { buffer: encodeWav(rendered), warnings };
   }
 
   // ---- Microphone: re-assemble the decoded buffer onto the output timeline ----
+  // Returns the number of segments scheduled (0 if the track was empty/silent).
   async function scheduleMic(ctx, st, tl) {
     // Fetch + decode the original webm (Opus). Chromium decodes Opus-in-WebM.
     const url = fileURL(st.webcamAudioPath);
     const resp = await fetch(url);
+    if (!resp.ok) throw new Error('narration file HTTP ' + resp.status);
     const encoded = await resp.arrayBuffer();
+    if (!encoded || !encoded.byteLength) throw new Error('narration file is empty');
     const buffer = await ctx.decodeAudioData(encoded);
+    if (!buffer || !buffer.duration) throw new Error('no audio in narration file');
 
     // Screen-source time → webcam-audio time uses the same duration-ratio
     // rescale as the PiP video (webcamTimeFor), so audio and picture stay
@@ -96,6 +115,7 @@
     micGain.connect(ctx.destination);
 
     const segs = st.segments || [];
+    let scheduled = 0;
     for (let i = 0; i < segs.length; i++) {
       const seg = segs[i];
       const outStart = tl.segOutStart(i);
@@ -121,7 +141,9 @@
       // playbackRate (unlike start()'s duration arg).
       src.start(outStart, audioOffset);
       src.stop(outStart + outDur);
+      scheduled++;
     }
+    return scheduled;
   }
 
   // ---- Click sounds: one blip per click, at its output time -----------------

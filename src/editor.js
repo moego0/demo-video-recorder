@@ -147,6 +147,31 @@ function webcamTimeFor(srcT) {
 }
 window.webcamTimeFor = webcamTimeFor;
 
+// Microphone PREVIEW element. The narration lives in the original webm
+// (mediaAudioPath) — the same file the exporter re-mixes. Here we play it back
+// (unmuted) synced to the timeline so the user can actually HEAR the mic in the
+// editor and confirm it's captured, instead of only finding out at export.
+editorState.micAudioEl = null;
+editorState.micDuration = 0;
+if (mediaAudioPath) {
+  const ma = document.createElement('audio');
+  ma.preload = 'auto';
+  ma.src = toFileURL(mediaAudioPath);
+  editorState.micAudioEl = ma;
+  ma.addEventListener('loadedmetadata', () => {
+    editorState.micDuration = (isFinite(ma.duration) && ma.duration > 0) ? ma.duration : 0;
+  });
+}
+
+// Same duration-ratio rescale as webcamTimeFor, but against the narration's own
+// duration (the webm can differ slightly from the transcoded PiP mp4).
+function micTimeFor(srcT) {
+  const md = editorState.micDuration;
+  const sd = editorState.duration;
+  if (!md || !sd) return srcT;
+  return clamp(srcT * (md / sd), 0, md);
+}
+
 // ---------------------------------------------------------------------------
 // DOM references
 // ---------------------------------------------------------------------------
@@ -945,6 +970,7 @@ function tick() {
 
     if (playState.playing) playLiveClicks(seg);
     syncWebcamPreview();
+    syncMicPreview();
     drawFrame(video.currentTime, canvas, ctx, playState.playing);
     const outT = currentOutputTime();
     timeCurrent.textContent = fmt(outT);
@@ -997,7 +1023,45 @@ function syncWebcamPreview() {
   }
 }
 
-// Fire the click SOUND live as the playhead crosses each click during preview,
+// Play the recorded microphone narration in sync with the timeline so it's
+// audible in the editor (mirrors the webcam sync). Gated on the same mic toggle
+// + volume the export uses, so the preview matches the exported file. Speeds up
+// on sped segments (Loom-style pitch shift), same as the export mix.
+let _micSyncedSeg = -1;
+function syncMicPreview() {
+  const ma = editorState.micAudioEl;
+  if (!ma || !ma.duration) return;
+  // When the mic is disabled, keep it silent/paused.
+  if (!editorState.micEnabled) {
+    if (!ma.paused) ma.pause();
+    _micSyncedSeg = -1;
+    return;
+  }
+  ma.volume = clamp(typeof editorState.micVolume === 'number' ? editorState.micVolume : 1, 0, 1);
+  const target = clamp(micTimeFor(video.currentTime), 0, ma.duration);
+  const seg = editorState.segments[playState.segIndex];
+  const segSpeed = (seg && seg.speed) || 1;
+  const ratio = (editorState.micDuration && editorState.duration)
+    ? editorState.micDuration / editorState.duration : 1;
+  const baseRate = segSpeed * ratio;
+
+  if (playState.playing) {
+    const drift = ma.currentTime - target;
+    if (playState.segIndex !== _micSyncedSeg || Math.abs(drift) > 0.6) {
+      try { ma.currentTime = target; } catch (_) {}
+      _micSyncedSeg = playState.segIndex;
+    }
+    if (ma.paused) ma.play().catch(() => {});
+    const correction = clamp(-drift * 0.5, -0.25, 0.25);
+    ma.playbackRate = clamp(baseRate + correction, 0.25, 4);
+  } else {
+    _micSyncedSeg = -1;
+    if (!ma.paused) ma.pause();
+    if (Math.abs(ma.currentTime - target) > 0.03) {
+      try { ma.currentTime = target; } catch (_) {}
+    }
+  }
+}
 // so the user can hear what the export will contain without rendering it. We
 // track the last source time seen per tick and play any click whose source
 // time falls in the (prev, now] window of the CURRENT segment (so trimmed-away
@@ -1480,13 +1544,19 @@ editorState.micVolume = parseFloat(micVolumeSlider.value);
 clickSoundVolumeValue.textContent = pct(editorState.clickSoundVolume);
 micVolumeValue.textContent = pct(editorState.micVolume);
 
-// The mic toggle is only meaningful when a mic/webcam recording exists.
+// The mic toggle is only meaningful when a mic/webcam recording exists. When
+// one does, default it ON so recorded narration is included (and audible in
+// preview) without the user having to discover the toggle.
 if (!mediaAudioPath) {
   micEnabledToggle.disabled = true;
   micVolumeSlider.disabled = true;
+  micEnabledToggle.checked = false;
+  editorState.micEnabled = false;
   micHint.textContent = 'No microphone was recorded.';
 } else {
-  micHint.textContent = 'Narration from the recording.';
+  micEnabledToggle.checked = true;
+  editorState.micEnabled = true;
+  micHint.textContent = 'Plays during preview and is mixed into the export.';
 }
 
 // webcam PiP controls — only shown when a webcam recording exists.
