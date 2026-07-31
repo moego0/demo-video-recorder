@@ -12,6 +12,14 @@ app.commandLine.appendSwitch('enable-zero-copy');
 let ffmpegPath = null;
 try {
   ffmpegPath = require('ffmpeg-static');
+  // In a packaged build (asar: true) the binary is shipped unpacked, but the
+  // path ffmpeg-static reports still points INSIDE app.asar — which can't run
+  // an executable. Rewrite it to the unpacked copy. asarUnpack in package.json
+  // guarantees the file exists at app.asar.unpacked/…. Harmless in dev (the
+  // path contains no 'app.asar', so replace() is a no-op).
+  if (ffmpegPath && ffmpegPath.includes('app.asar')) {
+    ffmpegPath = ffmpegPath.replace('app.asar', 'app.asar.unpacked');
+  }
 } catch (e) {
   console.warn('ffmpeg-static not installed yet; MP4/GIF export will be unavailable until npm install runs.');
 }
@@ -35,6 +43,19 @@ let mainWindow = null;
 let cursorInterval = null;
 let cursorData = [];
 let clickData = [];
+
+// Where recordings and webcam media are written. In dev this is ./recordings
+// next to the source; in a PACKAGED app __dirname is inside the read-only
+// app.asar, so writing there throws (EROFS/EACCES). Use a writable user
+// directory in that case: <userData>/recordings (e.g.
+// %APPDATA%/Mouse Studio/recordings on Windows). Resolved lazily because
+// app.getPath() is only valid after 'ready'.
+function getRecordingsDir() {
+  const base = app.isPackaged ? app.getPath('userData') : __dirname;
+  const dir = path.join(base, 'recordings');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
 
 // ---------------------------------------------------------------------------
 // ffmpeg screen-recording engine.
@@ -585,8 +606,7 @@ ipcMain.handle('stop-recording', async () => {
 
   try {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const recordingsDir = path.join(__dirname, 'recordings');
-    fs.mkdirSync(recordingsDir, { recursive: true });
+    const recordingsDir = getRecordingsDir();
     const videoPath = path.join(recordingsDir, `recording-${timestamp}.mp4`);
     const cursorPath = path.join(recordingsDir, `cursor-${timestamp}.json`);
     const clickPath = path.join(recordingsDir, `clicks-${timestamp}.json`);
@@ -631,8 +651,7 @@ ipcMain.handle('request-media-access', async (event, kinds) => {
 // mp4 is null if ffmpeg is unavailable (editor falls back to the webm).
 ipcMain.handle('save-webcam-media', async (event, arrayBuffer, hasVideo) => {
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const recordingsDir = path.join(__dirname, 'recordings');
-  fs.mkdirSync(recordingsDir, { recursive: true });
+  const recordingsDir = getRecordingsDir();
   const webmPath = path.join(recordingsDir, `media-${timestamp}.webm`);
   fs.writeFileSync(webmPath, Buffer.from(arrayBuffer));
 
