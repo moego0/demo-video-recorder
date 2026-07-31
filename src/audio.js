@@ -14,6 +14,40 @@
 (function () {
   const SAMPLE_RATE = 48000;
 
+  // Recorded click sample (shipped in assets/). Selected via the 'real' style.
+  // Fetched once as raw bytes, then decoded lazily per AudioContext (the offline
+  // export context and the live preview context each need their own decode at
+  // their own sample rate). decodeAudioData detaches the ArrayBuffer, so we
+  // decode a fresh slice() copy each time and keep the raw bytes cached.
+  const CLICK_SAMPLE_URL = '../assets/mouseclick.mp3';
+  let _sampleBytes = null;                 // cached raw mp3 ArrayBuffer
+  const _sampleByCtx = new WeakMap();      // ctx -> Promise<AudioBuffer>
+
+  async function loadSampleBytes() {
+    if (_sampleBytes) return _sampleBytes;
+    const resp = await fetch(CLICK_SAMPLE_URL);
+    if (!resp.ok) throw new Error('click sample HTTP ' + resp.status);
+    _sampleBytes = await resp.arrayBuffer();
+    return _sampleBytes;
+  }
+
+  // Decode (and cache) the click sample for a given context.
+  function getSampleBuffer(ctx) {
+    let p = _sampleByCtx.get(ctx);
+    if (p) return p;
+    p = loadSampleBytes().then((bytes) => ctx.decodeAudioData(bytes.slice(0)));
+    _sampleByCtx.set(ctx, p);
+    return p;
+  }
+
+  // Schedule the recorded sample as a one-shot at output time `at` (sec).
+  function scheduleSampleAt(ctx, dest, at, buffer) {
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(dest);
+    src.start(at);
+  }
+
   // Main entry — builds the mixed track or returns null when there's nothing to do.
   async function buildExportAudio() {
     const st = window.editorState;
@@ -38,7 +72,7 @@
       }
     }
     if (wantClicks) {
-      scheduleClicks(ctx, st, tl);
+      await scheduleClicks(ctx, st, tl);
     }
 
     const rendered = await ctx.startRendering();
@@ -90,12 +124,23 @@
     }
   }
 
-  // ---- Click sounds: one synthesized blip per click, at its output time ------
-  function scheduleClicks(ctx, st, tl) {
+  // ---- Click sounds: one blip per click, at its output time -----------------
+  async function scheduleClicks(ctx, st, tl) {
     const clicks = st.clickTrack || [];
+    const style = st.clickSoundStyle || 'soft';
     const master = ctx.createGain();
     master.gain.value = (typeof st.clickSoundVolume === 'number') ? st.clickSoundVolume : 0.7;
     master.connect(ctx.destination);
+
+    // The 'real' style plays the recorded sample; others are synthesized.
+    let sampleBuf = null;
+    if (style === 'real') {
+      try {
+        sampleBuf = await getSampleBuffer(ctx);
+      } catch (err) {
+        console.warn('Click sample unavailable, falling back to synth:', err && err.message);
+      }
+    }
 
     for (const clk of clicks) {
       const srcT = (clk.t || 0) / 1000; // click times are ms of screen-source time
@@ -103,7 +148,9 @@
       // output times — emit a blip at each.
       const outs = tl.sourceToOutputs ? tl.sourceToOutputs(srcT) : [];
       for (const outT of outs) {
-        if (outT >= 0) scheduleClickAt(ctx, master, outT, st.clickSoundStyle || 'soft');
+        if (outT < 0) continue;
+        if (sampleBuf) scheduleSampleAt(ctx, master, outT, sampleBuf);
+        else scheduleClickAt(ctx, master, outT, style);
       }
     }
   }
@@ -244,11 +291,19 @@
     const ctx = ensureLiveCtx();
     if (!ctx) return;
     const st = window.editorState || {};
+    const useStyle = style || st.clickSoundStyle || 'soft';
     const master = ctx.createGain();
     master.gain.value = (typeof volume === 'number' ? volume
       : (typeof st.clickSoundVolume === 'number' ? st.clickSoundVolume : 0.7));
     master.connect(ctx.destination);
-    scheduleClickAt(ctx, master, ctx.currentTime + 0.005, style || st.clickSoundStyle || 'soft');
+    if (useStyle === 'real') {
+      // Play the recorded sample; fall back to synth if it can't be decoded.
+      getSampleBuffer(ctx)
+        .then((buf) => scheduleSampleAt(ctx, master, ctx.currentTime + 0.02, buf))
+        .catch(() => scheduleClickAt(ctx, master, ctx.currentTime + 0.005, 'soft'));
+      return;
+    }
+    scheduleClickAt(ctx, master, ctx.currentTime + 0.005, useStyle);
   }
 
   window.buildExportAudio = buildExportAudio;
